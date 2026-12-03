@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"nmtui/internal/nm"
 )
@@ -160,4 +161,103 @@ func (m Model) modalMaxWidth(preferred int) int {
 		w = m.width
 	}
 	return w
+}
+
+func (m Model) passwordModalView() string {
+	modalW := m.modalMaxWidth(58)
+	inputW := modalW - 12
+	if inputW < 14 {
+		inputW = 14
+	}
+	inp := m.pwdInput
+	inp.Width = inputW
+
+	panelTitle := "Connect"
+	targetLabel := nm.SanitizeSSID(m.connectSSID)
+	action := "connect"
+	switch m.pwdPurpose {
+	case pwdEditPassword:
+		panelTitle = "Update Password"
+		targetLabel = nm.SanitizeSSID(savedDisplayName(m.editConn))
+		action = "save"
+	case pwdHidden:
+		panelTitle = "Hidden Network · 2/2"
+		targetLabel = nm.SanitizeSSID(m.connectSSID)
+	}
+
+	reveal := "show"
+	visTag := dimStyle.Render("masked")
+	if m.pwdInput.EchoMode == textinput.EchoNormal {
+		reveal = "hide"
+		visTag = warnStyle.Render("visible")
+	}
+
+	var body strings.Builder
+	body.WriteString(dimStyle.Render("Network  ") + boldStyle.Render(truncateCell(targetLabel, modalW-18)) + "\n")
+	body.WriteString(dimStyle.Render("Echo     ") + visTag + "\n\n")
+	body.WriteString(inp.View() + "\n")
+	if m.pwdPurpose == pwdHidden {
+		body.WriteString("\n" + dimStyle.Render("Leave empty to connect to an open network."))
+	}
+	body.WriteString("\n" + renderSubtleRule(modalW-6) + "\n")
+	body.WriteString(keyHintLine([2]string{"ctrl+r", reveal}, [2]string{"enter", action}, [2]string{"esc", "cancel"}))
+
+	return renderModal(panelTitle, body.String(), modalW, colorBorderFocus)
+}
+
+func (m Model) hiddenModalView() string {
+	modalW := m.modalMaxWidth(56)
+	inputW := modalW - 12
+	if inputW < 14 {
+		inputW = 14
+	}
+	inp := m.hiddenInput
+	inp.Width = inputW
+
+	var body strings.Builder
+	body.WriteString(subtleStyle.Render("Enter the SSID of the hidden network to join.") + "\n\n")
+	body.WriteString(inp.View() + "\n\n")
+	body.WriteString(renderSubtleRule(modalW-6) + "\n")
+	body.WriteString(keyHintLine([2]string{"enter", "continue"}, [2]string{"esc", "cancel"}))
+
+	return renderModal("Hidden Network · 1/2", body.String(), modalW, colorBorderFocus)
+}
+
+func (m Model) confirmModalView() string {
+	modalW := m.modalMaxWidth(56)
+	var title, question, note string
+	var borderColor lipgloss.TerminalColor = colorWarn
+
+	switch m.confirm {
+	case confirmForget:
+		title = "Forget Network"
+		borderColor = colorDanger
+		target := nm.SanitizeSSID(savedDisplayName(m.pendingForget))
+		question = errBold.Render("!") + "  Forget saved profile " + boldStyle.Render(truncateCell(target, modalW-28)) + "?"
+		note = "Saved credentials and autoconnect settings will be removed."
+	case confirmDisconnect:
+		title = "Disconnect"
+		borderColor = colorWarn
+		target := nm.SanitizeSSID(m.wifi.Active.Name)
+		question = warnBold.Render("!") + "  Disconnect from " + boldStyle.Render(truncateCell(target, modalW-24)) + "?"
+		if dev := m.targetDevice(); dev != "" {
+			note = "The active Wi-Fi connection on " + dev + " will be closed."
+		} else {
+			note = "The active Wi-Fi connection will be closed."
+		}
+	default:
+		title = "Confirm"
+		question = "Are you sure?"
+	}
+
+	var body strings.Builder
+	body.WriteString(question + "\n")
+	if note != "" {
+		wrappedNote := lipgloss.NewStyle().Width(modalW - 6).Foreground(colorMuted).Render(note)
+		body.WriteString("\n" + wrappedNote + "\n")
+	}
+	body.WriteString("\n" + renderSubtleRule(modalW-6) + "\n")
+	body.WriteString(keyHintLine([2]string{"y", "confirm"}, [2]string{"n / esc", "cancel"}))
+
+	return renderModal(title, body.String(), modalW, borderColor)
 }

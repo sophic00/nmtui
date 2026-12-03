@@ -21,6 +21,7 @@ type keyMap struct {
 	SavedNetwork key.Binding
 	Hidden       key.Binding
 	Device       key.Binding
+	SwitchTab    key.Binding
 	Quit         key.Binding
 
 	SavedConnect     key.Binding
@@ -45,6 +46,7 @@ var keys = keyMap{
 	SavedNetwork: key.NewBinding(key.WithKeys("F"), key.WithHelp("F", "saved networks")),
 	Hidden:       key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "hidden network")),
 	Device:       key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "switch device")),
+	SwitchTab:    key.NewBinding(key.WithKeys("tab", "shift+tab"), key.WithHelp("tab", "switch tab")),
 	Quit:         key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
 
 	SavedConnect:     key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "connect")),

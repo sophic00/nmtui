@@ -2,11 +2,54 @@ package ui
 
 import (
 	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"nmtui/internal/nm"
 )
+
+func defaultSavedColumns(innerWidth int) []tableColumn {
+	if innerWidth <= 0 {
+		innerWidth = 78
+	}
+	if innerWidth >= 58 {
+		// Overhead: 2 (gutter) + 2 (right/scroll) + 3*2 (gaps) = 10
+		// Fixed cols: AUTO (11) + STATUS (14) = 25 => avail for NAME+SSID = innerWidth - 35
+		avail := innerWidth - 35
+		if avail < 16 {
+			avail = 16
+		}
+		nameW := avail * 45 / 100
+		if nameW < 10 {
+			nameW = 10
+		}
+		if nameW > 30 {
+			nameW = 30
+		}
+		ssidW := avail - nameW
+		if ssidW < 10 {
+			ssidW = 10
+		}
+		return []tableColumn{
+			{Title: "NAME", Width: nameW},
+			{Title: "SSID", Width: ssidW},
+			{Title: "AUTOCONNECT", Width: 11},
+			{Title: "STATUS", Width: 14},
+		}
+	}
+	// Compact 3-column layout: NAME, SSID, AUTO
+	// Overhead: 2 + 2 + 2*2 = 8; fixed AUTO = 6 => avail = innerWidth - 14
+	avail := innerWidth - 14
+	if avail < 14 {
+		avail = 14
+	}
+	nameW := avail / 2
+	ssidW := avail - nameW
+	return []tableColumn{
+		{Title: "NAME", Width: nameW},
+		{Title: "SSID", Width: ssidW},
+		{Title: "AUTO", Width: 6},
+	}
+}
 
 func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// While a mutating action is in flight, esc cancels it and other actions
@@ -21,14 +64,14 @@ func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case key.Matches(msg,
 			keys.SavedConnect, keys.SavedAutoconnect, keys.SavedPassword,
-			keys.SavedForget, keys.SavedReload, keys.SavedNetwork,
+			keys.SavedForget, keys.SavedReload, keys.SavedNetwork, keys.SwitchTab,
 		):
 			return m, nil
 		}
 	}
 
 	switch {
-	case key.Matches(msg, keys.Back):
+	case key.Matches(msg, keys.Back, keys.SwitchTab):
 		m.mode = modeList
 		m.layout()
 		return m, nil
@@ -88,14 +131,8 @@ func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Block single-letter scroll aliases that could be confused with actions.
-	switch msg.String() {
-	case "b", "u", "d", "f":
-		return m, nil
-	}
-	var cmd tea.Cmd
-	m.savedTable, cmd = m.savedTable.Update(msg)
-	return m, cmd
+	m.savedTable.UpdateKey(msg)
+	return m, nil
 }
 
 func (m Model) selectedSaved() *nm.SavedConnection {
@@ -113,19 +150,92 @@ func savedDisplayName(c nm.SavedConnection) string {
 	return c.Name
 }
 
+func (m Model) isSavedActive(c nm.SavedConnection) bool {
+	if c.UUID != "" && m.wifi.Active.UUID != "" && c.UUID == m.wifi.Active.UUID {
+		return true
+	}
+	if m.wifi.Active.Name != "" && (c.Name == m.wifi.Active.Name || (c.SSID != "" && c.SSID == m.wifi.Active.Name)) {
+		return true
+	}
+	return false
+}
+
 func (m *Model) rebuildSavedTable() {
-	rows := make([]table.Row, 0, len(m.saved))
+	numCols := len(m.savedTable.Columns())
+	rows := make([]tableRow, 0, len(m.saved))
 	for _, c := range m.saved {
 		name := nm.SanitizeSSID(c.Name)
 		ssid := nm.SanitizeSSID(c.SSID)
+		ssidStyle := subtleStyle
 		if ssid == "" {
 			ssid = "(unknown)"
+			ssidStyle = dimStyle
 		}
+
+		active := m.isSavedActive(c)
+		ap := m.apForSaved(c)
+
+		nameStyle := textStyle
+		if active {
+			nameStyle = okBoldStyle
+		}
+
 		auto := "yes"
+		autoCell := tableCell{
+			Plain: "yes",
+			Spans: []textSpan{
+				{Text: "● ", Style: okStyle},
+				{Text: "yes", Style: okStyle},
+			},
+		}
 		if c.Autoconnect != "yes" {
 			auto = "no"
+			autoCell = tableCell{
+				Plain: auto,
+				Spans: []textSpan{
+					{Text: "○ ", Style: dimStyle},
+					{Text: "no", Style: dimStyle},
+				},
+			}
 		}
-		rows = append(rows, table.Row{name, ssid, auto})
+
+		var statusCell tableCell
+		switch {
+		case active:
+			statusCell = tableCell{
+				Plain: "connected",
+				Spans: []textSpan{
+					{Text: "● ", Style: okBoldStyle},
+					{Text: "connected", Style: okStyle},
+				},
+			}
+		case ap != nil:
+			statusCell = tableCell{
+				Plain: "in range",
+				Spans: []textSpan{
+					{Text: "● ", Style: accentStyle},
+					{Text: "in range", Style: accentStyle},
+				},
+			}
+		default:
+			statusCell = tableCell{
+				Plain: "out of range",
+				Spans: []textSpan{
+					{Text: "○ ", Style: dimStyle},
+					{Text: "out of range", Style: dimStyle},
+				},
+			}
+		}
+
+		cells := []tableCell{
+			{Plain: name, Style: nameStyle},
+			{Plain: ssid, Style: ssidStyle},
+			autoCell,
+		}
+		if numCols >= 4 {
+			cells = append(cells, statusCell)
+		}
+		rows = append(rows, tableRow{Cells: cells})
 	}
 	m.savedTable.SetRows(rows)
 	if cur := m.savedTable.Cursor(); cur >= len(rows) && len(rows) > 0 {

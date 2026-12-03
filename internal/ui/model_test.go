@@ -437,8 +437,8 @@ func TestResizeUpdatesTable(t *testing.T) {
 	if w2 == w1 && h2 == h1 {
 		t.Errorf("table dims unchanged after resize: still %dx%d", w1, h1)
 	}
-	if w2 != 60 {
-		t.Errorf("table width = %d after resize to 60, want 60", w2)
+	if w2 != 58 {
+		t.Errorf("table inner width = %d after resize to 60, want 58", w2)
 	}
 	if h2 >= h1 {
 		t.Errorf("table height should shrink 30->20 rows: %d -> %d", h1, h2)

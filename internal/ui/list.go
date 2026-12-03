@@ -1,16 +1,92 @@
 package ui
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"nmtui/internal/nm"
 )
+
+func defaultListColumns(innerWidth int) []tableColumn {
+	if innerWidth <= 0 {
+		innerWidth = 78
+	}
+	switch {
+	case innerWidth >= 66:
+		// Overhead: 2 (gutter) + 2 (right/scroll) + 5*2 (gaps) = 14
+		// Fixed cols: 1 + 9 + 4 + 14 + 3 = 31 => total non-SSID = 45
+		ssidW := innerWidth - 45
+		if ssidW < 14 {
+			ssidW = 14
+		}
+		return []tableColumn{
+			{Title: "", Width: 1},
+			{Title: "SIGNAL", Width: 9},
+			{Title: "SSID", Width: ssidW},
+			{Title: "BAND", Width: 4},
+			{Title: "SECURITY", Width: 14},
+			{Title: "CH", Width: 3, RightAlign: true},
+		}
+	case innerWidth >= 48:
+		// Overhead: 2 + 2 + 4*2 = 12
+		// Fixed cols: 1 + 9 + 12 + 3 = 25 => total non-SSID = 37
+		ssidW := innerWidth - 37
+		if ssidW < 10 {
+			ssidW = 10
+		}
+		return []tableColumn{
+			{Title: "", Width: 1},
+			{Title: "SIGNAL", Width: 9},
+			{Title: "SSID", Width: ssidW},
+			{Title: "SECURITY", Width: 12},
+			{Title: "CH", Width: 3, RightAlign: true},
+		}
+	default:
+		// Overhead: 2 + 2 + 3*2 = 10
+		// Fixed cols: 1 + 4 + 8 = 13 => total non-SSID = 23
+		ssidW := innerWidth - 23
+		if ssidW < 8 {
+			ssidW = 8
+		}
+		return []tableColumn{
+			{Title: "", Width: 1},
+			{Title: "SIG", Width: 4},
+			{Title: "SSID", Width: ssidW},
+			{Title: "SEC", Width: 8},
+		}
+	}
+}
+
+func (m *Model) syncSortColumn() {
+	cols := m.table.Columns()
+	target := -1
+	for i, c := range cols {
+		switch m.sort {
+		case sortSignal:
+			if c.Title == "SIGNAL" || c.Title == "SIG" {
+				target = i
+			}
+		case sortName:
+			if c.Title == "SSID" {
+				target = i
+			}
+		case sortChannel:
+			if c.Title == "CH" {
+				target = i
+			}
+		case sortSecurity:
+			if c.Title == "SECURITY" || c.Title == "SEC" {
+				target = i
+			}
+		}
+	}
+	m.table.SetSortColumn(target)
+}
 
 func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.filtering {
@@ -79,13 +155,12 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if key.Matches(msg,
 				keys.Rescan, keys.Toggle, keys.Disconnect, keys.Forget,
 				keys.Speedtest, keys.Quicktest, keys.Connect, keys.SavedNetwork,
-				keys.Hidden, keys.Device,
+				keys.SwitchTab, keys.Hidden, keys.Device, keys.Details, keys.Sort,
 			) {
 				return m, nil
 			}
-			var cmd tea.Cmd
-			m.table, cmd = m.table.Update(msg)
-			return m, cmd
+			m.table.UpdateKey(msg)
+			return m, nil
 		}
 	}
 
@@ -165,11 +240,12 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, keys.Sort):
 		m.sort = (m.sort + 1) % (sortSecurity + 1)
+		m.syncSortColumn()
 		m.applyFilter()
 		m.setInfo("sorted by " + m.sort.String())
 		return m, nil
 
-	case key.Matches(msg, keys.SavedNetwork):
+	case key.Matches(msg, keys.SavedNetwork, keys.SwitchTab):
 		m.mode = modeSaved
 		m.rebuildSavedTable()
 		m.layout()
@@ -224,9 +300,8 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.startSpeedtest(cfg)
 	}
 
-	var cmd tea.Cmd
-	m.table, cmd = m.table.Update(msg)
-	return m, cmd
+	m.table.UpdateKey(msg)
+	return m, nil
 }
 
 func (m Model) startConnect(ap nm.AccessPoint) (tea.Model, tea.Cmd) {
@@ -279,26 +354,7 @@ func (m *Model) applyFilter() {
 		}
 	}
 	sortAPs(m.visible, m.sort)
-
-	rows := make([]table.Row, 0, len(m.visible))
-	for _, ap := range m.visible {
-		name := nm.SanitizeSSID(ap.SSID)
-		if name == "" {
-			name = "(hidden network)"
-		}
-		marker := ""
-		if ap.InUse {
-			marker = "*"
-		}
-		rows = append(rows, table.Row{
-			marker,
-			signalBars(ap.Signal),
-			name,
-			nm.SecurityLabel(ap.Security),
-			ap.Chan,
-		})
-	}
-	m.table.SetRows(rows)
+	m.rebuildListRows()
 
 	if selectedKey != "" {
 		for i, ap := range m.visible {
@@ -309,13 +365,113 @@ func (m *Model) applyFilter() {
 		}
 	}
 
-	if cur := m.table.Cursor(); cur >= len(rows) {
-		if len(rows) == 0 {
+	if cur := m.table.Cursor(); cur >= len(m.visible) {
+		if len(m.visible) == 0 {
 			m.table.SetCursor(0)
 		} else {
-			m.table.SetCursor(len(rows) - 1)
+			m.table.SetCursor(len(m.visible) - 1)
 		}
 	}
+}
+
+func (m *Model) rebuildListRows() {
+	cols := m.table.Columns()
+	numCols := len(cols)
+	ssidWidth := 24
+	for _, c := range cols {
+		if c.Title == "SSID" {
+			ssidWidth = c.Width
+			break
+		}
+	}
+
+	rows := make([]tableRow, 0, len(m.visible))
+	for _, ap := range m.visible {
+		name := nm.SanitizeSSID(ap.SSID)
+		hidden := name == ""
+		if hidden {
+			name = "(hidden network)"
+		}
+		isSaved := !hidden && m.savedFor(ap.SSID) != nil
+
+		statusCell := tableCell{Plain: "", Style: dimStyle}
+		if ap.InUse {
+			statusCell = tableCell{Plain: "●", Style: okBoldStyle}
+		}
+
+		bars := signalBars(ap.Signal)
+		if bars == "" {
+			bars = "    "
+		}
+		sigStyle := signalStyle(ap.Signal)
+		pctText := fmt.Sprintf("%3d%%", ap.Signal)
+		sigFullCell := tableCell{
+			Plain: fmt.Sprintf("%s %s", bars, pctText),
+			Spans: []textSpan{
+				{Text: bars, Style: sigStyle},
+				{Text: " ", Style: dimStyle},
+				{Text: pctText, Style: subtleStyle},
+			},
+		}
+		sigCompactCell := tableCell{
+			Plain: bars,
+			Style: sigStyle,
+		}
+
+		nameStyle := textStyle
+		if ap.InUse {
+			nameStyle = okBoldStyle
+		} else if hidden {
+			nameStyle = dimStyle
+		}
+		var ssidCell tableCell
+		if isSaved && ssidWidth >= 6 {
+			// Reserve 2 cells so the saved badge never clips off long SSIDs.
+			shown := truncateCell(name, ssidWidth-2)
+			ssidCell = tableCell{
+				Plain: name,
+				Spans: []textSpan{
+					{Text: shown, Style: nameStyle},
+					{Text: " ", Style: dimStyle},
+					{Text: "★", Style: warnStyle},
+				},
+			}
+		} else {
+			ssidCell = tableCell{
+				Plain: name,
+				Style: nameStyle,
+			}
+		}
+
+		band := freqBand(ap.Freq, ap.Chan)
+		bandCell := tableCell{
+			Plain: band,
+			Style: bandStyle(band),
+		}
+
+		secLabel := nm.SecurityLabel(ap.Security)
+		secCell := tableCell{
+			Plain: secLabel,
+			Style: securityStyle(ap.Security),
+		}
+
+		chanCell := tableCell{
+			Plain: ap.Chan,
+			Style: dimStyle,
+		}
+
+		var cells []tableCell
+		switch numCols {
+		case 6:
+			cells = []tableCell{statusCell, sigFullCell, ssidCell, bandCell, secCell, chanCell}
+		case 5:
+			cells = []tableCell{statusCell, sigFullCell, ssidCell, secCell, chanCell}
+		default:
+			cells = []tableCell{statusCell, sigCompactCell, ssidCell, secCell}
+		}
+		rows = append(rows, tableRow{Cells: cells})
+	}
+	m.table.SetRows(rows)
 }
 
 // apKey identifies an access point across list updates. Hidden networks have
@@ -388,6 +544,20 @@ func (m Model) savedFor(ssid string) *nm.SavedConnection {
 		// Fall back to the profile name when the SSID lookup failed.
 		if conn.SSID == "" && conn.Name == ssid {
 			return conn
+		}
+	}
+	return nil
+}
+
+// apForSaved locates a matching nearby access point for a saved profile.
+func (m Model) apForSaved(c nm.SavedConnection) *nm.AccessPoint {
+	target := savedDisplayName(c)
+	if target == "" {
+		return nil
+	}
+	for i := range m.aps {
+		if m.aps[i].SSID == target {
+			return &m.aps[i]
 		}
 	}
 	return nil

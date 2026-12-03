@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -86,8 +85,8 @@ type Model struct {
 	stateLoaded  bool
 	stateErr     bool
 
-	table       table.Model
-	savedTable  table.Model
+	table       scrollTable
+	savedTable  scrollTable
 	spinner     spinner.Model
 	pwdInput    textinput.Model
 	hiddenInput textinput.Model
@@ -157,57 +156,51 @@ func NewModelWithOptions(opts Options) Model {
 		client = nm.NewClient()
 	}
 
-	cols := []table.Column{
-		{Title: "", Width: 2},
-		{Title: "SIGNAL", Width: 6},
-		{Title: "SSID", Width: 32},
-		{Title: "SECURITY", Width: 16},
-		{Title: "CHAN", Width: 4},
-	}
-	t := table.New(
-		table.WithColumns(cols),
-		table.WithFocused(true),
-		table.WithHeight(10),
-	)
+	t := newScrollTable(defaultListColumns(78), 10)
+	saved := newScrollTable(defaultSavedColumns(78), 10)
 
-	savedKM := table.DefaultKeyMap()
-	savedKM.PageDown.SetKeys("pgdown")
-	savedKM.PageUp.SetKeys("pgup")
-	savedKM.HalfPageDown.SetKeys("ctrl+d")
-	savedKM.HalfPageUp.SetKeys("ctrl+u")
-
-	saved := table.New(
-		table.WithColumns([]table.Column{
-			{Title: "NAME", Width: 24},
-			{Title: "SSID", Width: 28},
-			{Title: "AUTOCONNECT", Width: 12},
-		}),
-		table.WithFocused(true),
-		table.WithHeight(10),
-		table.WithKeyMap(savedKM),
+	sp := spinner.New(
+		spinner.WithSpinner(spinner.MiniDot),
+		spinner.WithStyle(accentStyle),
 	)
 
 	pwd := textinput.New()
 	pwd.EchoMode = textinput.EchoPassword
-	pwd.Placeholder = "password"
+	pwd.Placeholder = "enter passphrase"
+	pwd.Prompt = "▸ "
+	pwd.PromptStyle = accentBold
+	pwd.TextStyle = textStyle
+	pwd.PlaceholderStyle = dimStyle
+	pwd.Cursor.Style = accentStyle
+	pwd.Width = 36
 
 	hidden := textinput.New()
 	hidden.Placeholder = "network name (SSID)"
+	hidden.Prompt = "▸ "
+	hidden.PromptStyle = accentBold
+	hidden.TextStyle = textStyle
+	hidden.PlaceholderStyle = dimStyle
+	hidden.Cursor.Style = accentStyle
+	hidden.Width = 36
 
 	f := textinput.New()
-	f.Placeholder = "type to filter..."
-	f.Prompt = "/"
+	f.Placeholder = "filter networks by SSID…"
+	f.Prompt = "/ "
+	f.PromptStyle = accentBold
+	f.TextStyle = textStyle
+	f.PlaceholderStyle = dimStyle
+	f.Cursor.Style = accentStyle
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	return Model{
+	m := Model{
 		ifaceOverride: opts.Device,
 		client:        client,
 		baseCtx:       ctx,
 		baseCancel:    cancel,
 		table:         t,
 		savedTable:    saved,
-		spinner:       spinner.New(spinner.WithSpinner(spinner.Dot)),
+		spinner:       sp,
 		pwdInput:      pwd,
 		hiddenInput:   hidden,
 		filter:        f,
@@ -219,6 +212,8 @@ func NewModelWithOptions(opts Options) Model {
 		defaultQuick:  opts.DefaultQuick,
 		warnMsg:       strings.Join(opts.Warnings, " · "),
 	}
+	m.syncSortColumn()
+	return m
 }
 
 func parseSortMode(s string) sortMode {
@@ -339,6 +334,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.status.WifiEnabled {
 				m.setAPs(nil)
 			}
+			m.rebuildSavedTable()
 		}
 		return m, nil
 
@@ -354,6 +350,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else if !m.stateLoaded || m.status.WifiEnabled {
 			m.setAPs(msg.aps)
+			m.rebuildSavedTable()
 		}
 		// The initial cached load must not clear busy: the background
 		// rescan that started alongside it is still running.
@@ -375,6 +372,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.saved = msg.conns
 			m.rebuildSavedTable()
+			m.applyFilter()
 		}
 		return m, nil
 

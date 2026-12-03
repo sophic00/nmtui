@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/table"
-	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 
 	"nmtui/internal/nm"
@@ -64,43 +62,41 @@ func (m *Model) setErr(err error) {
 	m.layout()
 }
 
+func (m Model) isMutatingBusy() bool {
+	return m.busy != "" && m.busy != "scanning" && m.mode != modeSpeedtest
+}
+
 func (m *Model) layout() {
 	if m.width == 0 {
 		return
 	}
 
-	ssidWidth := m.width - 42
-	if ssidWidth < 16 {
-		ssidWidth = 16
-	} else if ssidWidth > 64 {
-		ssidWidth = 64
+	innerW := m.width - 2
+	if innerW < 16 {
+		innerW = 16
 	}
 
-	cols := []table.Column{
-		{Title: "", Width: 2},
-		{Title: "SIGNAL", Width: 6},
-		{Title: "SSID", Width: ssidWidth},
-		{Title: "SECURITY", Width: 16},
-		{Title: "CHAN", Width: 4},
-	}
-	m.table.SetColumns(cols)
-	m.table.SetWidth(m.width)
+	m.table.SetColumns(defaultListColumns(innerW))
+	m.table.SetWidth(innerW)
+	m.syncSortColumn()
+	m.rebuildListRows()
 
-	// Reserved lines: header (1) + blank (1) + blank before help (1) + help lines.
-	reserved := 3 + len(m.helpLines())
-	if m.filtering {
-		reserved += 2
+	m.savedTable.SetColumns(defaultSavedColumns(innerW))
+	m.savedTable.SetWidth(innerW)
+	m.rebuildSavedTable()
+
+	// Fixed vertical chrome for list/saved views:
+	//   header (2) + tabBar (1) + panel borders (2) + footer rule (1) + helpLines
+	reserved := 6 + len(m.helpLines())
+	if m.filtering && m.mode == modeList {
+		reserved++
 	}
 	_, statusLines := m.statusMessage()
 	if statusLines > 0 {
-		reserved += 1 + statusLines
+		reserved += statusLines
 	}
-	if m.busy != "" && m.mode != modeSpeedtest {
-		if statusLines == 0 {
-			reserved += 2
-		} else {
-			reserved++
-		}
+	if m.isMutatingBusy() {
+		reserved++
 	}
 
 	h := m.height - reserved
@@ -108,22 +104,30 @@ func (m *Model) layout() {
 		h = 3
 	}
 	m.table.SetHeight(h)
-
-	// Three columns with Padding(0, 1) add 6 cells of padding.
-	nameW, ssidW := 24, 28
-	if m.width > nameW+12+6+12 {
-		ssidW = m.width - nameW - 12 - 6
-	} else if m.width > 42 {
-		nameW = 16
-		ssidW = max(12, m.width-nameW-12-6)
-	}
-	m.savedTable.SetColumns([]table.Column{
-		{Title: "NAME", Width: nameW},
-		{Title: "SSID", Width: ssidW},
-		{Title: "AUTOCONNECT", Width: 12},
-	})
-	m.savedTable.SetWidth(m.width)
 	m.savedTable.SetHeight(h)
+
+	filterW := m.width - 36
+	if filterW < 12 {
+		filterW = 12
+	}
+	m.filter.Width = filterW
+}
+
+func (m Model) nearbyTabText() string {
+	if len(m.aps) > 0 {
+		if len(m.visible) != len(m.aps) {
+			return fmt.Sprintf("Nearby %d/%d", len(m.visible), len(m.aps))
+		}
+		return fmt.Sprintf("Nearby (%d)", len(m.aps))
+	}
+	return "Nearby"
+}
+
+func (m Model) savedTabText() string {
+	if len(m.saved) > 0 {
+		return fmt.Sprintf("Saved (%d)", len(m.saved))
+	}
+	return "Saved"
 }
 
 // helpLines returns the help bar for the current mode.
@@ -134,26 +138,34 @@ func (m Model) helpLines() []string {
 	return helpLines(m.width)
 }
 
-// statusMessage returns the current status line wrapped to the terminal
+// statusMessage returns the current status banner wrapped to the terminal
 // width, along with the number of lines it occupies.
 func (m Model) statusMessage() (string, int) {
 	var msg, prefix string
-	var style lipgloss.Style
+	var prefixStyle, msgStyle lipgloss.Style
 	switch {
 	case m.errMsg != "":
-		msg, prefix, style = m.errMsg, "✗ ", errStyle
+		msg, prefix, prefixStyle, msgStyle = m.errMsg, "✗ ", errBold, errStyle
 	case m.warnMsg != "":
-		msg, prefix, style = m.warnMsg, "! ", warnStyle
+		msg, prefix, prefixStyle, msgStyle = m.warnMsg, "! ", warnBold, warnStyle
 	case m.info != "":
-		msg, prefix, style = m.info, "✓ ", okStyle
+		msg, prefix, prefixStyle, msgStyle = m.info, "✓ ", okBoldStyle, okStyle
 	default:
 		return "", 0
 	}
-	text := prefix + msg
+	raw := prefix + msg
 	if m.width > 0 {
-		text = lipgloss.NewStyle().Width(m.width).Render(text)
+		raw = lipgloss.NewStyle().Width(m.width).Render(raw)
 	}
-	return style.Render(text), strings.Count(text, "\n") + 1
+	rawLines := strings.Split(raw, "\n")
+	for i, l := range rawLines {
+		if i == 0 && strings.HasPrefix(l, prefix) {
+			rawLines[i] = prefixStyle.Render(prefix) + msgStyle.Render(strings.TrimPrefix(l, prefix))
+		} else {
+			rawLines[i] = msgStyle.Render(l)
+		}
+	}
+	return strings.Join(rawLines, "\n"), len(rawLines)
 }
 
 func (m Model) renderBox(content string) string {
@@ -164,119 +176,361 @@ func (m Model) renderBox(content string) string {
 	return style.Render(content)
 }
 
+func (m Model) renderWidth() int {
+	if m.width > 0 {
+		return m.width
+	}
+	return 80
+}
+
 func (m Model) View() string {
-	var b strings.Builder
+	width := m.renderWidth()
+	var sections []string
 
-	wifiTxt := offStyle.Render("off")
-	if m.status.WifiEnabled {
-		wifiTxt = onStyle.Render("on")
-	}
-	header := titleStyle.Render("nmt") +
-		"  " + dimStyle.Render("Wi-Fi:") + " " + wifiTxt
-	if m.wifi.Device != "" {
-		header += "  " + dimStyle.Render("iface:") + " " + m.wifi.Device
-	}
-	if m.wifi.Active.Name != "" {
-		conn := nm.SanitizeSSID(m.wifi.Active.Name)
-		if m.wifi.IP != "" {
-			conn += " (" + ipOnly(m.wifi.IP) + ")"
-		}
-		header += "  " + dimStyle.Render("connected:") + " " + okStyle.Render(conn)
-		if c := connectivityNote(m.status.Connectivity); c != "" {
-			header += "  " + dimStyle.Render("· "+c)
-		}
-	}
-	b.WriteString(header + "\n\n")
+	sections = append(sections, m.headerView(width))
 
-	switch m.mode {
-	case modePassword:
-		title := "Password for " + boldStyle.Render(nm.SanitizeSSID(m.connectSSID))
-		switch m.pwdPurpose {
-		case pwdEditPassword:
-			title = "New password for " + boldStyle.Render(nm.SanitizeSSID(savedDisplayName(m.editConn)))
-		case pwdHidden:
-			title = "Password for hidden network " + boldStyle.Render(nm.SanitizeSSID(m.connectSSID))
-		}
-		reveal := "show"
-		if m.pwdInput.EchoMode == textinput.EchoNormal {
-			reveal = "hide"
-		}
-		action := "connect"
-		if m.pwdPurpose == pwdEditPassword {
-			action = "save"
-		}
-		body := title +
-			"\n\n" + m.pwdInput.View() +
-			"\n\n" + dimStyle.Render("ctrl+r: "+reveal+"  ·  enter: "+action+"  ·  esc: cancel")
-		if m.pwdPurpose == pwdHidden {
-			body += "\n" + dimStyle.Render("leave empty for an open network")
-		}
-		b.WriteString(m.renderBox(body))
-
-	case modeHiddenSSID:
-		body := "Hidden network\n\n" + m.hiddenInput.View() +
-			"\n\n" + dimStyle.Render("enter: continue  ·  esc: cancel")
-		b.WriteString(m.renderBox(body))
-
-	case modeConfirm:
-		var q string
-		switch m.confirm {
-		case confirmForget:
-			q = "Forget saved network " + boldStyle.Render(nm.SanitizeSSID(savedDisplayName(m.pendingForget))) + "?"
-		case confirmDisconnect:
-			q = "Disconnect from " + boldStyle.Render(nm.SanitizeSSID(m.wifi.Active.Name)) + "?"
-		default:
-			q = "Are you sure?"
-		}
-		body := q + "\n\n" + dimStyle.Render("y: yes  ·  n/esc: no")
-		b.WriteString(m.renderBox(body))
-
-	case modeSpeedtest:
-		b.WriteString(m.speedView())
-
-	case modeDetails:
-		b.WriteString(m.detailsView())
-
-	case modeSaved:
-		if len(m.saved) == 0 {
-			b.WriteString(dimStyle.Render("no saved Wi-Fi profiles"))
-		} else {
-			b.WriteString(m.savedTable.View())
+	// Centered modal modes keep the top telemetry header visible and frame the
+	// dialog cleanly inside the workspace canvas.
+	if m.isModalMode() {
+		var modal string
+		switch m.mode {
+		case modePassword:
+			modal = m.passwordModalView()
+		case modeHiddenSSID:
+			modal = m.hiddenModalView()
+		case modeConfirm:
+			modal = m.confirmModalView()
+		case modeSpeedtest:
+			modal = m.speedView()
+		case modeDetails:
+			modal = m.detailsView()
 		}
 
-	default:
-		switch {
-		case m.stateLoaded && !m.status.WifiEnabled:
-			b.WriteString(dimStyle.Render("Wi-Fi is disabled — press t to enable"))
-		case len(m.visible) == 0:
-			if m.busy == "scanning" {
-				b.WriteString(dimStyle.Render("scanning for networks…"))
-			} else {
-				b.WriteString(dimStyle.Render("no networks found — press r to scan"))
+		msg, msgLines := m.statusMessage()
+		modalH := strings.Count(modal, "\n") + 1
+		if m.height > 0 {
+			availH := m.height - 2 - msgLines // header takes 2 lines
+			if availH > modalH {
+				modal = lipgloss.Place(width, availH, lipgloss.Center, lipgloss.Center, modal)
+			} else if width > 0 {
+				modal = lipgloss.PlaceHorizontal(width, lipgloss.Center, modal)
 			}
+		}
+		sections = append(sections, modal)
+		if msg != "" {
+			sections = append(sections, msg)
+		}
+		return strings.Join(sections, "\n")
+	}
+
+	// Tab bar + live filter/sort chips.
+	sections = append(sections, m.tabBarView(width))
+
+	// Optional inline filter bar directly above the Nearby list.
+	if m.filtering && m.mode == modeList {
+		sections = append(sections, m.filterBarView(width))
+	}
+
+	// Main workspace.
+	sections = append(sections, m.workspaceView(width))
+
+	// Status toast and mutating busy action banner.
+	if msg, _ := m.statusMessage(); msg != "" {
+		sections = append(sections, msg)
+	}
+	if m.isMutatingBusy() {
+		sections = append(sections, m.busyBannerView(width))
+	}
+
+	// Footer keybinding bar.
+	sections = append(sections, renderSubtleRule(width))
+	sections = append(sections, strings.Join(m.helpLines(), "\n"))
+
+	return strings.Join(sections, "\n")
+}
+
+func (m Model) isModalMode() bool {
+	switch m.mode {
+	case modePassword, modeHiddenSSID, modeConfirm, modeSpeedtest, modeDetails:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m Model) headerView(width int) string {
+	// Brand pill contains "nmt " with balanced horizontal padding.
+	brand := brandStyle.Render(" nmt ")
+
+	radio := offStyle.Render("○ OFF")
+	if m.status.WifiEnabled {
+		radio = onStyle.Render("● ON")
+	}
+
+	// Right-aligned passive scanning indicator (prevents table jitter on rescan).
+	right := ""
+	if m.busy == "scanning" {
+		right = m.spinner.View() + " " + accentStyle.Render("scanning…")
+	} else if len(m.wifi.Devices) > 1 && width >= 78 {
+		right = dimStyle.Render("D: switch iface")
+	}
+
+	left := brand + "  " + radio
+	rightW := lipgloss.Width(right)
+	budget := width - rightW
+	if rightW > 0 {
+		budget -= 2 // minimum gap between left and right
+	}
+
+	// Add interface chip if room permits.
+	if m.wifi.Device != "" {
+		devLabel := m.wifi.Device
+		if len(m.wifi.Devices) > 1 {
+			idx := deviceIndex(m.wifi.Devices, m.wifi.Device)
+			if idx > 0 {
+				devLabel = fmt.Sprintf("%s %d/%d", m.wifi.Device, idx, len(m.wifi.Devices))
+			}
+		}
+		chip := chipStyle.Render(devLabel)
+		if lipgloss.Width(left)+2+lipgloss.Width(chip) <= budget {
+			left += "  " + chip
+		}
+	}
+
+	// Add active connection telemetry if room permits.
+	sep := dimStyle.Render("│")
+	if m.wifi.Active.Name != "" {
+		rem := budget - lipgloss.Width(left) - 4 // "  │  "
+		if rem >= 6 {
+			connName := nm.SanitizeSSID(m.wifi.Active.Name)
+			ipPart := ""
+			if m.wifi.IP != "" {
+				ipPart = " " + dimStyle.Render(ipOnly(m.wifi.IP))
+			}
+			notePart := ""
+			if c := connectivityNote(m.status.Connectivity); c != "" {
+				notePart = " " + warnStyle.Render("· "+c)
+			}
+
+			extraW := lipgloss.Width(ipPart) + lipgloss.Width(notePart)
+			if lipgloss.Width(connName)+2+extraW <= rem {
+				left += "  " + sep + "  " + okBoldStyle.Render("● ") + okStyle.Render(connName) + ipPart + notePart
+			} else if lipgloss.Width(connName)+2 <= rem {
+				left += "  " + sep + "  " + okBoldStyle.Render("● ") + okStyle.Render(connName)
+			} else {
+				left += "  " + sep + "  " + okBoldStyle.Render("● ") + okStyle.Render(truncateCell(connName, rem-2))
+			}
+		}
+	} else if m.stateLoaded && m.status.WifiEnabled {
+		notConn := "  " + sep + "  " + dimStyle.Render("not connected")
+		if lipgloss.Width(left)+lipgloss.Width(notConn) <= budget {
+			left += notConn
+		}
+	}
+
+	// Compose single-line header strictly within width.
+	leftW := lipgloss.Width(left)
+	var line string
+	if right != "" && leftW+2+rightW <= width {
+		gap := width - leftW - rightW
+		line = left + strings.Repeat(" ", gap) + right
+	} else if leftW > width {
+		line = lipgloss.NewStyle().MaxWidth(width).Render(left)
+	} else {
+		line = left
+	}
+
+	return line + "\n" + renderRule(width)
+}
+
+func (m Model) tabBarView(width int) string {
+	nearbyLabel := m.nearbyTabText()
+	savedLabel := m.savedTabText()
+
+	var nearbyTab, savedTab string
+	if m.mode == modeSaved {
+		nearbyTab = tabInactiveStyle.Render(nearbyLabel)
+		savedTab = tabActiveStyle.Render(savedLabel)
+	} else {
+		nearbyTab = tabActiveStyle.Render(nearbyLabel)
+		savedTab = tabInactiveStyle.Render(savedLabel)
+	}
+	left := nearbyTab + " " + savedTab
+
+	var rightParts []string
+	if m.mode == modeList {
+		if !m.filtering && m.filter.Value() != "" {
+			q := truncateCell(m.filter.Value(), 16)
+			rightParts = append(rightParts, chipAccentStyle.Render("/"+q+" ×"))
+		}
+		rightParts = append(rightParts, chipStyle.Render("sort: "+m.sort.String()))
+	} else if m.mode == modeSaved {
+		rightParts = append(rightParts, chipStyle.Render("tab: nearby"))
+	}
+
+	leftW := lipgloss.Width(left)
+	var right string
+	for i := 0; i < len(rightParts); i++ {
+		cand := strings.Join(rightParts[i:], " ")
+		if leftW+2+lipgloss.Width(cand) <= width {
+			right = cand
+			break
+		}
+	}
+
+	if right != "" {
+		gap := width - leftW - lipgloss.Width(right)
+		return left + strings.Repeat(" ", gap) + right
+	}
+	if leftW > width {
+		return lipgloss.NewStyle().MaxWidth(width).Render(left)
+	}
+	return left
+}
+
+func (m Model) filterBarView(width int) string {
+	matchTxt := fmt.Sprintf("%d/%d", len(m.visible), len(m.aps))
+	hint := dimStyle.Render(matchTxt + "  ·  enter keep · esc clear")
+	hintW := lipgloss.Width(hint)
+
+	inp := m.filter
+	// Reserve space for "▌ " (2) + prompt "/ " (2) + cursor (1) + gap (2) + hintW.
+	avail := width - hintW - 8
+	if avail < 10 {
+		hint = dimStyle.Render(matchTxt)
+		hintW = lipgloss.Width(hint)
+		avail = width - hintW - 8
+	}
+	if avail < 6 {
+		avail = 6
+	}
+	inp.Width = avail
+
+	left := accentBold.Render("▌") + " " + inp.View()
+	leftW := lipgloss.Width(left)
+	if leftW+2+hintW <= width {
+		return left + strings.Repeat(" ", width-leftW-hintW) + hint
+	}
+	return lipgloss.NewStyle().MaxWidth(width).Render(left)
+}
+
+func (m Model) workspaceView(width int) string {
+	panelH := m.table.Height() + 2
+	if m.mode == modeSaved {
+		panelH = m.savedTable.Height() + 2
+	}
+	if panelH < 5 {
+		panelH = 5
+	}
+
+	if m.mode == modeSaved {
+		return m.savedPanelView(width, panelH)
+	}
+	return m.listPanelView(width, panelH)
+}
+
+func (m Model) listPanelView(width, height int) string {
+	innerW := width - 2
+	innerH := height - 2
+
+	title := accentBold.Render("Nearby Networks")
+	meta := ""
+	if len(m.visible) > 0 {
+		meta = dimStyle.Render(fmt.Sprintf("%d / %d", m.table.Cursor()+1, len(m.visible)))
+	}
+
+	var body string
+	switch {
+	case m.stateLoaded && !m.status.WifiEnabled:
+		body = m.centeredEmpty(innerW, innerH,
+			offStyle.Render("○ Wi-Fi is disabled"),
+			keyHintLine([2]string{"t", "enable Wi-Fi"}),
+		)
+	case len(m.visible) == 0:
+		switch {
+		case m.filter.Value() != "":
+			body = m.centeredEmpty(innerW, innerH,
+				subtleStyle.Render(fmt.Sprintf("No networks match %q", truncateCell(m.filter.Value(), innerW-22))),
+				keyHintLine([2]string{"esc", "clear filter"}),
+			)
+		case m.busy == "scanning":
+			body = m.centeredEmpty(innerW, innerH,
+				m.spinner.View()+" "+subtleStyle.Render("Scanning for nearby networks…"),
+				"",
+			)
 		default:
-			b.WriteString(m.table.View())
+			body = m.centeredEmpty(innerW, innerH,
+				subtleStyle.Render("No networks found"),
+				keyHintLine([2]string{"r", "rescan"}, [2]string{"h", "hidden network"}),
+			)
 		}
-		if m.filtering {
-			b.WriteString("\n\n" + m.filter.View())
+	default:
+		tbl := m.table
+		if tbl.Width() <= 0 {
+			tbl.SetWidth(innerW)
 		}
+		body = tbl.View()
 	}
 
-	msg, _ := m.statusMessage()
-	if msg != "" {
-		b.WriteString("\n\n" + msg)
-	}
-	if m.busy != "" && m.mode != modeSpeedtest {
-		if msg == "" {
-			b.WriteString("\n")
-		}
-		b.WriteString("\n" + m.spinner.View() + " " + m.busy + "...")
+	return renderPanel(title, meta, body, width, height, colorBorderFocus)
+}
+
+func (m Model) savedPanelView(width, height int) string {
+	innerW := width - 2
+	innerH := height - 2
+
+	title := accentBold.Render("Saved Profiles")
+	meta := ""
+	if len(m.saved) > 0 {
+		meta = dimStyle.Render(fmt.Sprintf("%d / %d", m.savedTable.Cursor()+1, len(m.saved)))
 	}
 
-	if m.mode == modeList || m.mode == modeSaved {
-		b.WriteString("\n\n" + strings.Join(m.helpLines(), "\n"))
+	var body string
+	if len(m.saved) == 0 {
+		body = m.centeredEmpty(innerW, innerH,
+			subtleStyle.Render("No saved Wi-Fi profiles"),
+			keyHintLine([2]string{"r", "reload"}, [2]string{"esc", "back to nearby"}),
+		)
+	} else {
+		tbl := m.savedTable
+		if tbl.Width() <= 0 {
+			tbl.SetWidth(innerW)
+		}
+		body = tbl.View()
 	}
-	return b.String()
+
+	return renderPanel(title, meta, body, width, height, colorBorderFocus)
+}
+
+func (m Model) centeredEmpty(width, height int, primary, secondary string) string {
+	content := primary
+	if secondary != "" {
+		content += "\n\n" + secondary
+	}
+	if width <= 0 || height <= 0 {
+		return content
+	}
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, content)
+}
+
+func (m Model) busyBannerView(width int) string {
+	left := m.spinner.View() + " " + accentBold.Render(m.busy+"…")
+	right := dimStyle.Render("esc: cancel")
+	leftW := lipgloss.Width(left)
+	rightW := lipgloss.Width(right)
+	if leftW+2+rightW <= width {
+		return left + strings.Repeat(" ", width-leftW-rightW) + right
+	}
+	return lipgloss.NewStyle().MaxWidth(width).Render(left)
+}
+
+func deviceIndex(devices []string, cur string) int {
+	for i, d := range devices {
+		if d == cur {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 func (m Model) detailsView() string {

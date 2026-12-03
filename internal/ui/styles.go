@@ -91,8 +91,7 @@ var (
 
 	rowSelectedBg = lipgloss.NewStyle().Background(colorSelectBg)
 
-	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
-	boxStyle   = lipgloss.NewStyle().
+	boxStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("8")).
 			Padding(1, 2)
