@@ -19,11 +19,11 @@ func writeConfig(t *testing.T, contents string) string {
 func TestLoadFull(t *testing.T) {
 	path := writeConfig(t, `
 # nmt config
-interface = wlan0
+interface = wlan0              # optional; auto-detected when unset
 poll_interval = 2s
-sort = channel
+sort = channel                 # signal | name | channel | security
 
-speedtest_server = https://example.com/
+speedtest_server = https://example.com/ # trailing comment
 speedtest_duration = 8s
 speedtest_streams = 6
 speedtest_quick = true
@@ -65,17 +65,19 @@ unknown_key = 1
 poll_interval = fast
 sort = sideways
 speedtest_server = ftp://example.com
+speedtest_server = https://
 speedtest_duration = soon
 speedtest_streams = many
 speedtest_quick = perhaps
 empty =
+empty_comment = # ignored
 `)
 	cfg, warnings, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(warnings) != 9 {
-		t.Errorf("got %d warnings, want 9: %v", len(warnings), warnings)
+	if len(warnings) != 11 {
+		t.Errorf("got %d warnings, want 11: %v", len(warnings), warnings)
 	}
 	if cfg != (Config{}) {
 		t.Errorf("invalid keys should not populate config, got %+v", cfg)

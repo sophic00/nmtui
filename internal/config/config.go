@@ -37,6 +37,48 @@ func DefaultPath() string {
 	return filepath.Join(home, ".config", "nmt", "config")
 }
 
+// ValidateServerURL validates a speedtest base URL (http or https with host)
+// and returns it without trailing slashes.
+func ValidateServerURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("invalid server URL %q", raw)
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
+// IsValidSort reports whether s is a supported sort mode name.
+func IsValidSort(s string) bool {
+	switch s {
+	case "signal", "name", "channel", "security":
+		return true
+	default:
+		return false
+	}
+}
+
+// stripComment removes an unquoted inline # comment from line.
+func stripComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '#' {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return line
+}
+
 // Load reads path. A missing file is not an error. Unknown keys and invalid
 // values produce warnings and are ignored.
 func Load(path string) (Config, []string, error) {
@@ -58,8 +100,8 @@ func Load(path string) (Config, []string, error) {
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		line := stripComment(strings.TrimSpace(sc.Text()))
+		if line == "" {
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
@@ -84,18 +126,18 @@ func Load(path string) (Config, []string, error) {
 			}
 			cfg.PollEvery = d
 		case "sort":
-			switch value {
-			case "signal", "name", "channel", "security":
+			if IsValidSort(value) {
 				cfg.Sort = value
-			default:
+			} else {
 				warnings = append(warnings, fmt.Sprintf("%s:%d: invalid sort %q", path, lineNo, value))
 			}
 		case "speedtest_server":
-			if u, err := url.Parse(value); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			server, err := ValidateServerURL(value)
+			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("%s:%d: invalid speedtest_server %q", path, lineNo, value))
 				continue
 			}
-			cfg.SpeedtestServer = strings.TrimRight(value, "/")
+			cfg.SpeedtestServer = server
 		case "speedtest_duration":
 			d, err := time.ParseDuration(value)
 			if err != nil || d <= 0 {
