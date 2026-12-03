@@ -104,7 +104,7 @@ nmt speedtest --quick --json
 
 | Key | Action |
 | --- | --- |
-| `↑/k` `↓/j` | navigate networks |
+| `↑/k` `↓/j` | navigate networks (`g`/`G` top/bottom) |
 | `enter` | connect |
 | `r` | rescan |
 | `t` | toggle Wi-Fi on/off |
@@ -112,12 +112,13 @@ nmt speedtest --quick --json
 | `f` | forget selected network's saved profile |
 | `i` | show network details |
 | `o` | cycle sort order (signal → name → channel → security) |
-| `F` | saved networks view |
+| `F` / `tab` | switch to saved networks view |
 | `h` | connect to a hidden network by SSID |
 | `D` | switch Wi-Fi device (multi-NIC) |
 | `/` | filter networks |
 | `s` | speed test active connection |
 | `S` | quick speed test (5s down + 5s up) |
+| `?` | toggle keyboard shortcuts help |
 | `ctrl+r` | show/hide password (at the password prompt) |
 | `esc` | clear active filter / dismiss message / cancel a pending action |
 | `q` / `ctrl+c` | quit |
@@ -126,13 +127,14 @@ In the saved networks view:
 
 | Key | Action |
 | --- | --- |
-| `↑/k` `↓/j` | navigate profiles |
+| `↑/k` `↓/j` | navigate profiles (`g`/`G` top/bottom) |
 | `enter` | connect to the selected profile |
 | `a` | toggle autoconnect |
 | `e` | change the saved password |
 | `f` | forget the profile |
 | `r` | reload the profile list |
-| `esc` / `F` | back to the network list |
+| `?` | toggle keyboard shortcuts help |
+| `esc` / `F` / `tab` | back to the network list |
 
 ## Configuration
 
