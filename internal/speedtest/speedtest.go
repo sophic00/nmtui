@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -75,6 +76,7 @@ func (c *Config) withDefaults() Config {
 	if cfg.Streams <= 0 {
 		cfg.Streams = 4
 	}
+	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://speed.cloudflare.com"
 	}
@@ -84,6 +86,8 @@ func (c *Config) withDefaults() Config {
 	return cfg
 }
 
+// Result holds the outcome of a speed test run.
+// LatencyMs is the minimum post-warmup RTT; JitterMs is the RTT standard deviation.
 type Result struct {
 	DownloadMbps float64
 	UploadMbps   float64
@@ -122,11 +126,19 @@ func Mbps(bytes int64, elapsed time.Duration) float64 {
 	return float64(bytes) * 8 / elapsed.Seconds() / 1e6
 }
 
-func clientFor(cfg Config) *http.Client {
+func clientFor(cfg Config) (*http.Client, func()) {
 	if cfg.Client != nil {
-		return cfg.Client
+		return cfg.Client, func() {}
 	}
-	return &http.Client{}
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.MaxIdleConnsPerHost = max(cfg.Streams, 4)
+	tr.ResponseHeaderTimeout = 15 * time.Second
+	return &http.Client{Transport: tr}, tr.CloseIdleConnections
 }
 
 // Run performs ping -> download -> upload sequentially, invoking report
@@ -134,7 +146,9 @@ func clientFor(cfg Config) *http.Client {
 // including aborting mid-phase promptly.
 func Run(ctx context.Context, cfg Config, report func(Progress)) (Result, error) {
 	cfg = cfg.withDefaults()
-	client := clientFor(cfg)
+	client, cleanup := clientFor(cfg)
+	defer cleanup()
+
 	var res Result
 	res.Server = cfg.BaseURL
 	res.At = time.Now()
@@ -221,138 +235,85 @@ func runPing(ctx context.Context, client *http.Client, cfg Config) (latencyMs, j
 }
 
 func runDownload(ctx context.Context, client *http.Client, cfg Config, report func(Progress)) (float64, error) {
-	phaseCtx, cancel := context.WithTimeout(ctx, cfg.DownloadFor+5*time.Second)
-	defer cancel()
-	// Hard deadline for the measurement window; workers keep re-requesting
-	// until windowCtx expires.
-	windowCtx, windowCancel := context.WithTimeout(ctx, cfg.DownloadFor)
-	defer windowCancel()
-
-	var total atomic.Int64
-	var failures atomic.Int64
-	var lastStatus atomic.Int64
-	var wg sync.WaitGroup
-	for i := 0; i < cfg.Streams; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				if windowCtx.Err() != nil || phaseCtx.Err() != nil {
-					return
-				}
-				if cfg.MaxBytes > 0 && total.Load() >= cfg.MaxBytes {
-					return
-				}
-				url := fmt.Sprintf("%s/__down?bytes=%d", cfg.BaseURL, downloadBytesPerRequest)
-				req, err := http.NewRequestWithContext(windowCtx, http.MethodGet, url, nil)
-				if err != nil {
-					return
-				}
-				resp, err := client.Do(req)
-				if err != nil {
-					// Window expiry surfaces here as context errors; stop quietly.
-					if windowCtx.Err() != nil || phaseCtx.Err() != nil || ctx.Err() != nil {
-						return
-					}
-					failures.Add(1)
-					// Transient error: brief backoff, then retry within window.
-					select {
-					case <-windowCtx.Done():
-						return
-					case <-time.After(200 * time.Millisecond):
-						continue
-					}
-				}
-				if resp.StatusCode >= 400 {
-					status := resp.StatusCode
-					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
-					_ = resp.Body.Close()
-					if windowCtx.Err() != nil || phaseCtx.Err() != nil || ctx.Err() != nil {
-						return
-					}
-					failures.Add(1)
-					lastStatus.Store(int64(status))
-					select {
-					case <-windowCtx.Done():
-						return
-					case <-time.After(200 * time.Millisecond):
-						continue
-					}
-				}
-				_, _ = io.Copy(io.Discard, &countingReader{r: resp.Body, total: &total, cap: cfg.MaxBytes})
-				_ = resp.Body.Close()
-			}
-		}()
-	}
-
-	start := time.Now()
-	lastTime := start
-	var lastBytes int64
-	ticker := time.NewTicker(progressTick)
-	defer ticker.Stop()
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-loop:
-	for {
-		select {
-		case <-ticker.C:
-			now := time.Now()
-			n := total.Load()
-			inst := Mbps(n-lastBytes, now.Sub(lastTime))
-			lastBytes, lastTime = n, now
-			if report != nil {
-				report(Progress{
-					Phase:       PhaseDownload,
-					Elapsed:     now.Sub(start),
-					TotalBytes:  n,
-					InstantMbps: inst,
-					AvgMbps:     Mbps(n, now.Sub(start)),
-				})
-			}
-		case <-done:
-			break loop
-		case <-windowCtx.Done():
-			// Measurement window over; wait for in-flight workers to exit.
-			// Bound the wait so a hung server can't block forever.
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-			case <-ctx.Done():
-			}
-			break loop
-		case <-ctx.Done():
-			<-done
-			break loop
+	url := fmt.Sprintf("%s/__down?bytes=%d", cfg.BaseURL, downloadBytesPerRequest)
+	return runTransfer(ctx, cfg.DownloadFor, PhaseDownload, "received", cfg, report, func(windowCtx context.Context, total *atomic.Int64) (int, error) {
+		req, err := http.NewRequestWithContext(windowCtx, http.MethodGet, url, nil)
+		if err != nil {
+			return 0, err
 		}
-	}
-	elapsed := time.Since(start)
-	if elapsed > cfg.DownloadFor {
-		elapsed = cfg.DownloadFor
-	}
-	if err := ctx.Err(); err != nil && total.Load() == 0 {
-		return 0, err
-	}
-	n := total.Load()
-	if n == 0 && failures.Load() > 0 {
-		if code := lastStatus.Load(); code != 0 {
-			return 0, fmt.Errorf("download: server returned HTTP %d", code)
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
 		}
-		return 0, fmt.Errorf("download: no data received (%d failed requests)", failures.Load())
-	}
-	if report != nil {
-		report(Progress{Phase: PhaseDownload, Elapsed: elapsed, TotalBytes: n, InstantMbps: Mbps(n, elapsed), AvgMbps: Mbps(n, elapsed)})
-	}
-	return Mbps(n, elapsed), nil
+		if resp.StatusCode >= 400 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
+			_ = resp.Body.Close()
+			return resp.StatusCode, nil
+		}
+		_, _ = io.Copy(io.Discard, &countingReader{r: resp.Body, total: total, cap: cfg.MaxBytes})
+		_ = resp.Body.Close()
+		return resp.StatusCode, nil
+	})
 }
 
 func runUpload(ctx context.Context, client *http.Client, cfg Config, report func(Progress)) (float64, error) {
-	windowCtx, windowCancel := context.WithTimeout(ctx, cfg.UploadFor)
+	url := cfg.BaseURL + "/__up"
+	return runTransfer(ctx, cfg.UploadFor, PhaseUpload, "sent", cfg, report, func(windowCtx context.Context, total *atomic.Int64) (int, error) {
+		size := int64(uploadBytesPerRequest)
+		if cfg.MaxBytes > 0 {
+			left := cfg.MaxBytes - total.Load()
+			if left <= 0 {
+				return 0, nil
+			}
+			if left < size {
+				size = left
+			}
+		}
+		var reqSent atomic.Int64
+		body := &countingReader{r: &zeroReader{remaining: size}, total: total, sent: &reqSent, cap: cfg.MaxBytes}
+		req, err := http.NewRequestWithContext(windowCtx, http.MethodPost, url, body)
+		if err != nil {
+			return 0, err
+		}
+		req.ContentLength = size
+		req.Header.Set("Content-Type", "application/octet-stream")
+		resp, err := client.Do(req)
+		if err != nil {
+			if windowCtx.Err() == nil && ctx.Err() == nil {
+				total.Add(-reqSent.Load())
+			}
+			return 0, err
+		}
+		if resp.StatusCode >= 400 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
+			_ = resp.Body.Close()
+			if windowCtx.Err() == nil && ctx.Err() == nil {
+				total.Add(-reqSent.Load())
+			}
+			return resp.StatusCode, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64))
+		_ = resp.Body.Close()
+		return resp.StatusCode, nil
+	})
+}
+
+func runTransfer(
+	ctx context.Context,
+	duration time.Duration,
+	phase string,
+	emptyVerb string,
+	cfg Config,
+	report func(Progress),
+	step func(windowCtx context.Context, total *atomic.Int64) (int, error),
+) (float64, error) {
+	// Hard deadline for the measurement window; workers keep re-requesting
+	// until windowCtx expires.
+	windowCtx, windowCancel := context.WithTimeout(ctx, duration)
 	defer windowCancel()
 
 	var total atomic.Int64
+	var successes atomic.Int64
 	var failures atomic.Int64
 	var lastStatus atomic.Int64
 	var wg sync.WaitGroup
@@ -367,45 +328,30 @@ func runUpload(ctx context.Context, client *http.Client, cfg Config, report func
 				if cfg.MaxBytes > 0 && total.Load() >= cfg.MaxBytes {
 					return
 				}
-				body := &countingReader{r: &zeroReader{remaining: uploadBytesPerRequest}, total: &total, cap: cfg.MaxBytes}
-				url := cfg.BaseURL + "/__up"
-				req, err := http.NewRequestWithContext(windowCtx, http.MethodPost, url, body)
-				if err != nil {
+				status, err := step(windowCtx, &total)
+				if windowCtx.Err() != nil || ctx.Err() != nil {
 					return
 				}
-				req.ContentLength = uploadBytesPerRequest
-				req.Header.Set("Content-Type", "application/octet-stream")
-				resp, err := client.Do(req)
-				if err != nil {
-					if windowCtx.Err() != nil || ctx.Err() != nil {
-						return
+				if cfg.MaxBytes > 0 && total.Load() >= cfg.MaxBytes {
+					if err == nil && status > 0 && status < 400 {
+						successes.Add(1)
 					}
-					failures.Add(1)
-					select {
-					case <-windowCtx.Done():
-						return
-					case <-time.After(200 * time.Millisecond):
-						continue
-					}
+					return
 				}
-				if resp.StatusCode >= 400 {
-					status := resp.StatusCode
-					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256))
-					_ = resp.Body.Close()
-					if windowCtx.Err() != nil || ctx.Err() != nil {
-						return
-					}
-					failures.Add(1)
+				if err == nil && status < 400 {
+					successes.Add(1)
+					continue
+				}
+				failures.Add(1)
+				if status >= 400 {
 					lastStatus.Store(int64(status))
-					select {
-					case <-windowCtx.Done():
-						return
-					case <-time.After(200 * time.Millisecond):
-						continue
-					}
 				}
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64))
-				_ = resp.Body.Close()
+				// Transient error: brief backoff, then retry within window.
+				select {
+				case <-windowCtx.Done():
+					return
+				case <-time.After(200 * time.Millisecond):
+				}
 			}
 		}()
 	}
@@ -430,7 +376,7 @@ loop:
 			lastBytes, lastTime = n, now
 			if report != nil {
 				report(Progress{
-					Phase:       PhaseUpload,
+					Phase:       phase,
 					Elapsed:     now.Sub(start),
 					TotalBytes:  n,
 					InstantMbps: inst,
@@ -440,33 +386,38 @@ loop:
 		case <-done:
 			break loop
 		case <-windowCtx.Done():
+			// Measurement window over (or parent canceled); wait briefly for
+			// in-flight workers to exit without hanging forever on a stuck server.
+			wait := 5 * time.Second
+			if ctx.Err() != nil {
+				wait = 2 * time.Second
+			}
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
-			case <-ctx.Done():
+			case <-time.After(wait):
 			}
 			break loop
-		case <-ctx.Done():
-			<-done
-			break loop
 		}
 	}
-	elapsed := time.Since(start)
-	if elapsed > cfg.UploadFor {
-		elapsed = cfg.UploadFor
-	}
-	if err := ctx.Err(); err != nil && total.Load() == 0 {
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	elapsed := time.Since(start)
+	if elapsed > duration {
+		elapsed = duration
+	}
 	n := total.Load()
-	if n == 0 && failures.Load() > 0 {
+	if n < 0 {
+		n = 0
+	}
+	if failures.Load() > 0 && (n == 0 || (successes.Load() == 0 && lastStatus.Load() != 0)) {
 		if code := lastStatus.Load(); code != 0 {
-			return 0, fmt.Errorf("upload: server returned HTTP %d", code)
+			return 0, fmt.Errorf("%s: server returned HTTP %d", phase, code)
 		}
-		return 0, fmt.Errorf("upload: no data received (%d failed requests)", failures.Load())
+		return 0, fmt.Errorf("%s: no data %s (%d failed requests)", phase, emptyVerb, failures.Load())
 	}
 	if report != nil {
-		report(Progress{Phase: PhaseUpload, Elapsed: elapsed, TotalBytes: n, InstantMbps: Mbps(n, elapsed), AvgMbps: Mbps(n, elapsed)})
+		report(Progress{Phase: phase, Elapsed: elapsed, TotalBytes: n, InstantMbps: Mbps(n, elapsed), AvgMbps: Mbps(n, elapsed)})
 	}
 	return Mbps(n, elapsed), nil
 }
@@ -474,6 +425,7 @@ loop:
 type countingReader struct {
 	r     io.Reader
 	total *atomic.Int64
+	sent  *atomic.Int64
 	cap   int64
 }
 
@@ -488,6 +440,9 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	if n > 0 {
 		c.total.Add(int64(n))
+		if c.sent != nil {
+			c.sent.Add(int64(n))
+		}
 	}
 	return n, err
 }
@@ -504,9 +459,7 @@ func (z *zeroReader) Read(p []byte) (int, error) {
 	if int64(len(p)) > z.remaining {
 		p = p[:z.remaining]
 	}
-	for i := range p {
-		p[i] = 0
-	}
+	clear(p)
 	z.remaining -= int64(len(p))
 	return len(p), nil
 }

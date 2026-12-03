@@ -229,3 +229,58 @@ func TestDownloadForbiddenSurfacesError(t *testing.T) {
 		t.Errorf("error should name the HTTP status, got %q", got)
 	}
 }
+
+func TestUploadForbiddenSurfacesError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/__down", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(make([]byte, 1024))
+	})
+	mux.HandleFunc("/__up", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 32*1024))
+		_ = r.Body.Close()
+		w.WriteHeader(http.StatusForbidden)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := Config{
+		DownloadFor: 300 * time.Millisecond,
+		UploadFor:   500 * time.Millisecond,
+		Streams:     1,
+		BaseURL:     srv.URL + "/",
+		PingSamples: 1,
+		Client:      srv.Client(),
+	}
+	_, err := Run(context.Background(), cfg, nil)
+	if err == nil {
+		t.Fatal("expected error when uploads are all rejected, got nil")
+	}
+	if !strings.Contains(err.Error(), "403") {
+		t.Errorf("error = %q, want 403", err.Error())
+	}
+}
+
+func TestRunMaxBytesCap(t *testing.T) {
+	srv := testServer(2*1024*1024, 0)
+	defer srv.Close()
+
+	cfg := Config{
+		DownloadFor: 2 * time.Second,
+		UploadFor:   2 * time.Second,
+		Streams:     2,
+		MaxBytes:    64 * 1024,
+		BaseURL:     srv.URL + "/",
+		PingSamples: 1,
+		Client:      srv.Client(),
+	}
+	res, err := Run(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("Run with MaxBytes: %v", err)
+	}
+	if res.Server != srv.URL {
+		t.Errorf("Server = %q, want trimmed %q", res.Server, srv.URL)
+	}
+	if res.DownloadMbps <= 0 || res.UploadMbps <= 0 {
+		t.Errorf("expected positive speeds, got %+v", res)
+	}
+}
