@@ -126,22 +126,8 @@ func TestSavedFor(t *testing.T) {
 }
 
 func TestSanitizeSSID(t *testing.T) {
-	tests := []struct {
-		in   string
-		want string
-	}{
-		{"NormalNetwork", "NormalNetwork"},
-		{"Space Network", "Space Network"},
-		{"ANSI\x1b[31mRed\x1b[0m", "ANSI?[31mRed?[0m"},
-		{"Line\nBreak\rReturn", "Line?Break?Return"},
-		{"Tab\tSeparated", "Tab?Separated"},
-		{"Emoji 🔥 Network 🚀", "Emoji 🔥 Network 🚀"},
-		{"", ""},
-	}
-	for _, tt := range tests {
-		if got := sanitizeSSID(tt.in); got != tt.want {
-			t.Errorf("sanitizeSSID(%q) = %q, want %q", tt.in, got, tt.want)
-		}
+	if got := nm.SanitizeSSID("ANSI\x1b[31mRed\x1b[0m"); got != "ANSI?[31mRed?[0m" {
+		t.Errorf("nm.SanitizeSSID = %q", got)
 	}
 }
 
@@ -376,7 +362,7 @@ func TestSpeedProgressAndDoneMsgs(t *testing.T) {
 	mod := m2.(Model)
 
 	prog := speedtest.Progress{Phase: speedtest.PhaseDownload, Elapsed: 5 * time.Second, TotalBytes: 50_000_000, InstantMbps: 80}
-	m4, cmd := mod.Update(speedProgressMsg(prog))
+	m4, cmd := mod.Update(speedProgressMsg{progress: prog})
 	mod4 := m4.(Model)
 	if mod4.speedProg.InstantMbps != 80 {
 		t.Errorf("progress not stored: %+v", mod4.speedProg)
@@ -826,17 +812,22 @@ func TestQuickSpeedtestUsesQuickConfig(t *testing.T) {
 	if mod.speedCfg != speedtest.QuickConfig() {
 		t.Errorf("S should use QuickConfig, got %+v", mod.speedCfg)
 	}
-	mod.shutdown()
+	mod.Shutdown()
 }
 
 func TestDetailsAndSortBlockedWhileConnecting(t *testing.T) {
 	m := NewModel()
 	m.busy = "connecting to HomeNet"
 	m.actionCancel = func() {}
+	m.aps = []nm.AccessPoint{{SSID: "HomeNet", Signal: 80}}
+	m.applyFilter()
 
-	_, cmd := m.updateList(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
-	if cmd != nil {
-		t.Error("S while a mutating action is busy should be ignored")
+	for _, r := range []rune{'i', 'o', 'S'} {
+		m2, cmd := m.updateList(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		mod := m2.(Model)
+		if cmd != nil || mod.mode != modeList || mod.sort != sortSignal {
+			t.Errorf("%q while a mutating action is busy should be ignored (mode=%v sort=%v)", r, mod.mode, mod.sort)
+		}
 	}
 }
 
@@ -909,7 +900,7 @@ func TestSavedViewFlow(t *testing.T) {
 		t.Errorf("saved table rows wrong: %+v", rows)
 	}
 
-	// a toggles autoconnect and emits a command.
+	// a toggles autoconnect and emits a command + spinner tick.
 	m3, cmd := mod.updateSaved(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	mod3 := m3.(Model)
 	if cmd == nil || !strings.Contains(mod3.busy, "autoconnect") {
@@ -934,7 +925,7 @@ func TestSavedViewFlow(t *testing.T) {
 	if cmd == nil || !strings.Contains(mod6.busy, "connecting") {
 		t.Errorf("enter should activate profile: cmd=%v busy=%q", cmd, mod6.busy)
 	}
-	mod6.shutdown()
+	mod6.Shutdown()
 }
 
 func TestSavedViewEditPassword(t *testing.T) {
@@ -959,7 +950,7 @@ func TestSavedViewEditPassword(t *testing.T) {
 	if cmd == nil || mod3.busy == "" {
 		t.Errorf("saving should emit a modify command: cmd=%v busy=%q", cmd, mod3.busy)
 	}
-	mod3.shutdown()
+	mod3.Shutdown()
 }
 
 func TestHiddenNetworkFlow(t *testing.T) {
@@ -993,18 +984,23 @@ func TestHiddenNetworkFlow(t *testing.T) {
 	if mod5.mode != modeList || cmd == nil || !strings.Contains(mod5.busy, "Secret") {
 		t.Errorf("hidden connect should start: mode=%v cmd=%v busy=%q", mod5.mode, cmd, mod5.busy)
 	}
-	mod5.shutdown()
+	mod5.Shutdown()
 }
 
 func TestSwitchDevice(t *testing.T) {
 	m := NewModel()
 	m.busy = ""
 	m.wifi = nm.WifiState{Device: "wlan0", Devices: []string{"wlan0", "wlan1"}}
+	m.aps = []nm.AccessPoint{{SSID: "OldNet", InUse: true, Signal: 90}}
+	m.applyFilter()
 
 	m2, cmd := m.updateList(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
 	mod := m2.(Model)
 	if mod.ifaceOverride != "wlan1" {
 		t.Errorf("D should switch to the next device, got %q", mod.ifaceOverride)
+	}
+	if len(mod.visible) != 0 {
+		t.Errorf("D should clear previous device APs while rescanning, got %d", len(mod.visible))
 	}
 	if cmd == nil || mod.busy != "scanning" {
 		t.Errorf("device switch should rescan: cmd=%v busy=%q", cmd, mod.busy)
@@ -1022,5 +1018,149 @@ func TestSwitchDevice(t *testing.T) {
 	m4, cmd := single.updateList(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'D'}})
 	if cmd != nil || m4.(Model).warnMsg == "" {
 		t.Errorf("single device should warn: cmd=%v warn=%q", cmd, m4.(Model).warnMsg)
+	}
+}
+
+func TestPasswordEchoResetsAcrossPrompts(t *testing.T) {
+	m := NewModel()
+	m.busy = ""
+	m.aps = []nm.AccessPoint{{SSID: "NetA", Security: "WPA2", Signal: 80}}
+	m.applyFilter()
+
+	m2, _ := m.startConnect(m.aps[0])
+	mod := m2.(Model)
+	m3, _ := mod.updatePassword(tea.KeyMsg{Type: tea.KeyCtrlR})
+	mod3 := m3.(Model)
+	if mod3.pwdInput.EchoMode != textinput.EchoNormal {
+		t.Fatal("ctrl+r should reveal password")
+	}
+	m4, _ := mod3.updatePassword(tea.KeyMsg{Type: tea.KeyEsc})
+	mod4 := m4.(Model)
+
+	m5, _ := mod4.startConnect(mod4.aps[0])
+	if got := m5.(Model).pwdInput.EchoMode; got != textinput.EchoPassword {
+		t.Errorf("next password prompt leaked EchoMode=%v, want EchoPassword", got)
+	}
+}
+
+func TestStaleSpeedProgressIgnored(t *testing.T) {
+	m := NewModel()
+	m.busy = ""
+	m.wifi.Active.Name = "HomeNet"
+	m2, _ := m.updateList(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	mod := m2.(Model)
+	m3, _ := mod.updateSpeedtest(tea.KeyMsg{Type: tea.KeyEsc})
+	m4, _ := m3.(Model).updateList(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	mod4 := m4.(Model)
+	defer mod4.Shutdown()
+
+	stale := speedProgressMsg{
+		progress: speedtest.Progress{Phase: speedtest.PhaseDownload, InstantMbps: 999},
+		runID:    mod4.speedGen - 1,
+	}
+	m5, cmd := mod4.Update(stale)
+	mod5 := m5.(Model)
+	if cmd != nil {
+		t.Error("stale speedProgressMsg must not re-arm listener")
+	}
+	if mod5.speedProg.InstantMbps == 999 {
+		t.Error("stale speedProgressMsg must not overwrite progress")
+	}
+}
+
+func TestWifiDisabledBlocksListItemActions(t *testing.T) {
+	m := NewModel()
+	m.busy = ""
+	m.stateLoaded = true
+	m.status.WifiEnabled = false
+	m.aps = []nm.AccessPoint{{SSID: "HomeNet", Signal: 80}}
+	m.applyFilter()
+
+	for _, keyMsg := range []tea.KeyMsg{
+		{Type: tea.KeyEnter},
+		{Type: tea.KeyRunes, Runes: []rune{'i'}},
+		{Type: tea.KeyRunes, Runes: []rune{'f'}},
+		{Type: tea.KeyRunes, Runes: []rune{'r'}},
+	} {
+		m2, cmd := m.updateList(keyMsg)
+		mod := m2.(Model)
+		if cmd != nil || mod.mode != modeList || mod.warnMsg == "" {
+			t.Errorf("key %q with Wi-Fi disabled should warn and stay in list (mode=%v warn=%q)", keyMsg.String(), mod.mode, mod.warnMsg)
+		}
+	}
+}
+
+func TestLayoutUpdatesOnStatusAndBusyChanges(t *testing.T) {
+	m := NewModel()
+	m.width = 40
+	m.height = 24
+	m.busy = ""
+	m.layout()
+	baseHeight := m.table.Height()
+
+	m.setErr(errors.New(strings.Repeat("error ", 15)))
+	errHeight := m.table.Height()
+	if errHeight >= baseHeight {
+		t.Errorf("setErr should shrink table height: base=%d err=%d", baseHeight, errHeight)
+	}
+
+	m.clearStatus()
+	if m.table.Height() != baseHeight {
+		t.Errorf("clearStatus should restore table height: got %d, want %d", m.table.Height(), baseHeight)
+	}
+}
+
+type uiFakeRunner struct {
+	fn func(args []string) (string, error)
+}
+
+func (f uiFakeRunner) Run(_ context.Context, _ time.Duration, _ string, args ...string) (string, error) {
+	return f.fn(args)
+}
+
+func TestModelWithInjectedClient(t *testing.T) {
+	runner := uiFakeRunner{fn: func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.Contains(joined, "general status"):
+			return "connected:full:enabled\n", nil
+		case strings.Contains(joined, "device status"):
+			return "wlan0:wifi\n", nil
+		case strings.Contains(joined, "device show wlan0"):
+			return "GENERAL.DEVICE:wlan0\nGENERAL.TYPE:wifi\nGENERAL.CONNECTION:cube\nIP4.ADDRESS[1]:10.0.0.2/24\n", nil
+		case strings.Contains(joined, "device wifi list"):
+			return `*:AA\:BB\:CC\:DD\:EE\:01:Infra:36:5180 MHz:866 Mbit/s:88:WPA2:cube` + "\n", nil
+		case strings.HasSuffix(joined, "connection show"):
+			return "u1:802-11-wireless:yes:cube\n", nil
+		case strings.Contains(joined, "802-11-wireless.ssid"):
+			return "connection.uuid:u1\n802-11-wireless.ssid:cube\n", nil
+		}
+		return "", fmt.Errorf("unexpected args: %q", args)
+	}}
+
+	m := NewModelWithOptions(Options{Client: nm.NewClientWithRunner(runner)})
+	defer m.Shutdown()
+
+	state := m.stateCmd()().(stateMsg)
+	aps := m.apsCmd(false)().(apsMsg)
+	saved := m.savedCmd()().(savedMsg)
+
+	m1, _ := m.Update(state)
+	m2, _ := m1.(Model).Update(aps)
+	m3, _ := m2.(Model).Update(saved)
+	mod := m3.(Model)
+
+	if !mod.status.WifiEnabled || mod.wifi.Active.Name != "cube" {
+		t.Errorf("unexpected state: status=%+v wifi=%+v", mod.status, mod.wifi)
+	}
+	if len(mod.aps) != 1 || mod.aps[0].SSID != "cube" {
+		t.Errorf("unexpected aps: %+v", mod.aps)
+	}
+	if len(mod.saved) != 1 || mod.saved[0].SSID != "cube" {
+		t.Errorf("unexpected saved: %+v", mod.saved)
+	}
+	view := mod.View()
+	if !strings.Contains(view, "nmt ") || !strings.Contains(view, "cube") {
+		t.Errorf("unexpected rendered view:\n%s", view)
 	}
 }

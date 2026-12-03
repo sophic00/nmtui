@@ -22,6 +22,13 @@ type keyMap struct {
 	Hidden       key.Binding
 	Device       key.Binding
 	Quit         key.Binding
+
+	SavedConnect     key.Binding
+	SavedAutoconnect key.Binding
+	SavedPassword    key.Binding
+	SavedForget      key.Binding
+	SavedReload      key.Binding
+	Back             key.Binding
 }
 
 var keys = keyMap{
@@ -39,6 +46,13 @@ var keys = keyMap{
 	Hidden:       key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "hidden network")),
 	Device:       key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "switch device")),
 	Quit:         key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
+
+	SavedConnect:     key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "connect")),
+	SavedAutoconnect: key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "autoconnect")),
+	SavedPassword:    key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "password")),
+	SavedForget:      key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "forget")),
+	SavedReload:      key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "reload")),
+	Back:             key.NewBinding(key.WithKeys("esc", "F"), key.WithHelp("esc", "back")),
 }
 
 var mainBindings = []key.Binding{
@@ -49,13 +63,8 @@ var mainBindings = []key.Binding{
 }
 
 var savedBindings = []key.Binding{
-	key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "connect")),
-	key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "autoconnect")),
-	key.NewBinding(key.WithKeys("e"), key.WithHelp("e", "password")),
-	key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "forget")),
-	key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "reload")),
-	key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
-	key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back")),
+	keys.SavedConnect, keys.SavedAutoconnect, keys.SavedPassword,
+	keys.SavedForget, keys.SavedReload, keys.Quit, keys.Back,
 }
 
 // bindingLines renders the key/desc segments with full descriptions. Fitting
@@ -74,7 +83,7 @@ func bindingLines(bindings []key.Binding, width int) []string {
 // bubbletea renderer truncates overflowing lines, so a fixed one-line help
 // bar would be cut off on narrow terminals; instead we wrap.
 func wrapParts(parts []string, width int) []string {
-	sep := "  ·  "
+	const sep = "  ·  "
 	if width <= 0 {
 		return []string{strings.Join(parts, sep)}
 	}
@@ -100,18 +109,8 @@ func wrapParts(parts []string, width int) []string {
 	return lines
 }
 
-// helpParts returns the main-view help segments, unwrapped.
-func helpParts() []string {
-	parts := make([]string, 0, len(mainBindings))
-	for _, b := range mainBindings {
-		h := b.Help()
-		parts = append(parts, dimStyle.Render(h.Key)+" "+h.Desc)
-	}
-	return parts
-}
-
 func helpLines(width int) []string {
-	return wrapParts(helpParts(), width)
+	return bindingLines(mainBindings, width)
 }
 
 func savedHelpLines(width int) []string {
