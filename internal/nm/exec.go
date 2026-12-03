@@ -38,6 +38,7 @@ func (r ExecRunner) Run(ctx context.Context, timeout time.Duration, stdin string
 		bin = "nmcli"
 	}
 
+	parentCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -47,6 +48,9 @@ func (r ExecRunner) Run(ctx context.Context, timeout time.Duration, stdin string
 	// helpers it spawned instead of leaving them behind.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
 			if errors.Is(err, syscall.ESRCH) {
 				return os.ErrProcessDone
@@ -66,6 +70,10 @@ func (r ExecRunner) Run(ctx context.Context, timeout time.Duration, stdin string
 
 	if err := cmd.Run(); err != nil {
 		switch {
+		case errors.Is(parentCtx.Err(), context.Canceled):
+			return "", context.Canceled
+		case errors.Is(parentCtx.Err(), context.DeadlineExceeded):
+			return "", context.DeadlineExceeded
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			return "", fmt.Errorf("nmcli timed out after %s", timeout)
 		case errors.Is(ctx.Err(), context.Canceled):

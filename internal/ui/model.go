@@ -397,7 +397,7 @@ func (m Model) forgetCmd(ctx context.Context, id, name string) tea.Cmd {
 func (m Model) activateSavedCmd(ctx context.Context, uuid, name string) tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
-		if err := client.ActivateConnection(ctx, uuid); err != nil {
+		if err := client.ActivateConnection(ctx, uuid, ""); err != nil {
 			return actionMsg{err: fmt.Errorf("connect to %q failed: %w", name, err)}
 		}
 		return actionMsg{info: "connected to " + name, rescan: true}

@@ -47,7 +47,7 @@ func TestRunStatusJSON(t *testing.T) {
 			return "connected:full:enabled\n", nil
 		case "-t -f DEVICE,TYPE device status":
 			return "wlan0:wifi\n", nil
-		case "-t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS device show wlan0":
+		case "-t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS,IP6.ADDRESS device show wlan0":
 			return strings.Join([]string{
 				"GENERAL.DEVICE:wlan0",
 				"GENERAL.TYPE:wifi",

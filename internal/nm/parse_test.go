@@ -210,6 +210,15 @@ func TestParseDeviceState(t *testing.T) {
 		t.Errorf("active connection wrong: %+v", st.Active)
 	}
 
+	colonConn := "GENERAL.DEVICE:wlan0\nGENERAL.TYPE:wifi\nGENERAL.CONNECTION:Home:5G\nGENERAL.CON-UUID:abc-123\nIP6.ADDRESS[1]:2409:40f4::1/64\n"
+	st, err = parseDeviceState(colonConn)
+	if err != nil {
+		t.Fatalf("colon/ipv6 device: %v", err)
+	}
+	if st.Active.Name != "Home:5G" || st.IP != "2409:40f4::1/64" {
+		t.Errorf("colon/ipv6 parsing wrong: %+v", st)
+	}
+
 	disconnected := "GENERAL.DEVICE:wlan0\nGENERAL.TYPE:wifi\nGENERAL.CONNECTION:\nGENERAL.CON-UUID:\n"
 	st, err = parseDeviceState(disconnected)
 	if err != nil {
@@ -231,6 +240,14 @@ func TestParseDeviceIP(t *testing.T) {
 	out := "IP4.ADDRESS[1]:172.16.170.93/21\nIP4.ADDRESS[2]:10.0.0.5/24\n"
 	if ip := parseDeviceIP(out); ip != "172.16.170.93/21" {
 		t.Errorf("got %q, want 172.16.170.93/21", ip)
+	}
+	ipv6Only := "IP6.ADDRESS[1]:fe80::1/64\nIP6.ADDRESS[2]:2001:db8::1/64\n"
+	if ip := parseDeviceIP(ipv6Only); ip != "2001:db8::1/64" {
+		t.Errorf("got %q, want global IPv6 2001:db8::1/64", ip)
+	}
+	linkLocal := "IP6.ADDRESS[1]:fe80::1/64\n"
+	if ip := parseDeviceIP(linkLocal); ip != "fe80::1/64" {
+		t.Errorf("got %q, want fe80::1/64 fallback", ip)
 	}
 	if ip := parseDeviceIP(""); ip != "" {
 		t.Errorf("empty output should give empty IP, got %q", ip)
@@ -279,5 +296,39 @@ func TestParseConnectionSSID(t *testing.T) {
 				t.Errorf("parseConnectionSSID(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseBatchConnectionSSIDs(t *testing.T) {
+	out := strings.Join([]string{
+		"connection.uuid:u1",
+		`802-11-wireless.ssid:HOME\:5G`,
+		"",
+		"connection.uuid:u2",
+		"802-11-wireless.ssid:cube",
+	}, "\n")
+	got := parseBatchConnectionSSIDs(out)
+	if got["u1"] != "HOME:5G" || got["u2"] != "cube" || len(got) != 2 {
+		t.Errorf("parseBatchConnectionSSIDs = %+v", got)
+	}
+}
+
+func TestSanitizeSSID(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"NormalNetwork", "NormalNetwork"},
+		{"Space Network", "Space Network"},
+		{"ANSI\x1b[31mRed\x1b[0m", "ANSI?[31mRed?[0m"},
+		{"Line\nBreak\rReturn", "Line?Break?Return"},
+		{"Tab\tSeparated", "Tab?Separated"},
+		{"Emoji 🔥 Network 🚀", "Emoji 🔥 Network 🚀"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		if got := SanitizeSSID(tt.in); got != tt.want {
+			t.Errorf("SanitizeSSID(%q) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }

@@ -6,9 +6,13 @@ import (
 	"sync"
 )
 
-// savedSSIDWorkers bounds how many `connection show <uuid>` lookups run in
-// parallel while resolving saved-profile SSIDs.
-const savedSSIDWorkers = 8
+const (
+	// savedSSIDWorkers bounds how many per-profile lookups run in parallel
+	// when a batched lookup fails and falls back to individual calls.
+	savedSSIDWorkers = 8
+	// savedSSIDBatchSize caps UUIDs per `connection show` call to keep argv compact.
+	savedSSIDBatchSize = 50
+)
 
 func (c *Client) GetStatus(ctx context.Context) (Status, error) {
 	genOut, err := c.run(ctx, defaultTimeout, "-t", "-f", "STATE,CONNECTIVITY,WIFI", "general", "status")
@@ -39,14 +43,14 @@ func (c *Client) GetWifiState(ctx context.Context, iface string) (WifiState, err
 	}
 
 	out, err = c.run(ctx, defaultTimeout, "-t", "-f",
-		"GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS",
+		"GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS,IP6.ADDRESS",
 		"device", "show", iface)
 	if err != nil {
-		return WifiState{}, err
+		return WifiState{Devices: devices}, err
 	}
 	st, err := parseDeviceState(out)
 	if err != nil {
-		return WifiState{}, err
+		return WifiState{Devices: devices}, err
 	}
 	st.Devices = devices
 	return st, nil
@@ -117,6 +121,32 @@ func (c *Client) removeNewProfiles(ctx context.Context, ssid string, before []Sa
 // be renamed independently of the SSID, so the SSID property is the only
 // reliable way to match a saved profile against a scanned access point.
 func (c *Client) resolveSavedSSIDs(ctx context.Context, conns []SavedConnection) {
+	for start := 0; start < len(conns); start += savedSSIDBatchSize {
+		end := start + savedSSIDBatchSize
+		if end > len(conns) {
+			end = len(conns)
+		}
+		chunk := conns[start:end]
+		args := make([]string, 0, 5+2*len(chunk))
+		args = append(args, "-t", "-f", "connection.uuid,802-11-wireless.ssid", "connection", "show")
+		for _, conn := range chunk {
+			args = append(args, "uuid", conn.UUID)
+		}
+		out, err := c.run(ctx, defaultTimeout, args...)
+		if err != nil {
+			c.resolveSavedSSIDsIndividual(ctx, chunk)
+			continue
+		}
+		ssids := parseBatchConnectionSSIDs(out)
+		for i := range chunk {
+			if ssid, ok := ssids[chunk[i].UUID]; ok {
+				chunk[i].SSID = ssid
+			}
+		}
+	}
+}
+
+func (c *Client) resolveSavedSSIDsIndividual(ctx context.Context, conns []SavedConnection) {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, savedSSIDWorkers)
 	for i := range conns {
@@ -131,7 +161,7 @@ func (c *Client) resolveSavedSSIDs(ctx context.Context, conns []SavedConnection)
 			defer func() { <-sem }()
 
 			out, err := c.run(ctx, defaultTimeout,
-				"-t", "-f", "802-11-wireless.ssid", "connection", "show", conns[i].UUID)
+				"-t", "-f", "802-11-wireless.ssid", "connection", "show", "uuid", conns[i].UUID)
 			if err != nil {
 				return
 			}
@@ -180,7 +210,11 @@ func (c *Client) connect(ctx context.Context, ssid, password, device string, hid
 
 	_, err := c.runWithStdin(ctx, connectTimeout, stdin, args...)
 	if err != nil && beforeErr == nil {
-		c.removeNewProfiles(ctx, ssid, before)
+		// Use a fresh non-canceled context so a user-canceled connect still
+		// deletes any half-created NetworkManager profile.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
+		defer cancel()
+		c.removeNewProfiles(cleanupCtx, ssid, before)
 	}
 	return err
 }
@@ -191,8 +225,12 @@ func (c *Client) Disconnect(ctx context.Context, device string) error {
 }
 
 // ActivateConnection brings up a saved profile by UUID.
-func (c *Client) ActivateConnection(ctx context.Context, uuid string) error {
-	_, err := c.run(ctx, connectTimeout, "--wait", connectWait, "connection", "up", uuid)
+func (c *Client) ActivateConnection(ctx context.Context, uuid, device string) error {
+	args := []string{"--wait", connectWait, "connection", "up", "uuid", uuid}
+	if device != "" {
+		args = append(args, "ifname", device)
+	}
+	_, err := c.run(ctx, connectTimeout, args...)
 	return err
 }
 
@@ -201,7 +239,7 @@ func (c *Client) SetAutoconnect(ctx context.Context, uuid string, enabled bool) 
 	if enabled {
 		value = "yes"
 	}
-	_, err := c.run(ctx, defaultTimeout, "connection", "modify", uuid, "connection.autoconnect", value)
+	_, err := c.run(ctx, defaultTimeout, "connection", "modify", "uuid", uuid, "connection.autoconnect", value)
 	return err
 }
 
@@ -209,7 +247,7 @@ func (c *Client) SetAutoconnect(ctx context.Context, uuid string, enabled bool) 
 // not prompt for modify values, so the password is passed as an argument; it
 // is briefly visible in the process list.
 func (c *Client) ModifyPassword(ctx context.Context, uuid, password string) error {
-	_, err := c.run(ctx, defaultTimeout, "connection", "modify", uuid, "802-11-wireless-security.psk", password)
+	_, err := c.run(ctx, defaultTimeout, "connection", "modify", "uuid", uuid, "802-11-wireless-security.psk", password)
 	return err
 }
 

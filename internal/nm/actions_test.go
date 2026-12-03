@@ -16,13 +16,17 @@ type fakeRunner struct {
 	calls  [][]string
 	stdins []string
 	fn     func(args []string) (string, error)
+	ctxFn  func(ctx context.Context, args []string) (string, error)
 }
 
-func (f *fakeRunner) Run(_ context.Context, _ time.Duration, stdin string, args ...string) (string, error) {
+func (f *fakeRunner) Run(ctx context.Context, _ time.Duration, stdin string, args ...string) (string, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, append([]string(nil), args...))
 	f.stdins = append(f.stdins, stdin)
 	f.mu.Unlock()
+	if f.ctxFn != nil {
+		return f.ctxFn(ctx, args)
+	}
 	if f.fn == nil {
 		return "", nil
 	}
@@ -39,10 +43,14 @@ func TestListSavedResolvesSSID(t *testing.T) {
 				"u3:tun:yes:tailscale0",
 				"",
 			}, "\n"), nil
-		case "-t -f 802-11-wireless.ssid connection show u1":
-			return "802-11-wireless.ssid:HOME\\:5G\n", nil
-		case "-t -f 802-11-wireless.ssid connection show u2":
-			return "802-11-wireless.ssid:cube\n", nil
+		case "-t -f connection.uuid,802-11-wireless.ssid connection show uuid u1 uuid u2":
+			return strings.Join([]string{
+				"connection.uuid:u1",
+				"802-11-wireless.ssid:HOME\\:5G",
+				"",
+				"connection.uuid:u2",
+				"802-11-wireless.ssid:cube",
+			}, "\n"), nil
 		}
 		return "", fmt.Errorf("unexpected args: %q", args)
 	}}
@@ -60,12 +68,19 @@ func TestListSavedResolvesSSID(t *testing.T) {
 	if conns[1].SSID != "cube" {
 		t.Errorf("profile SSID = %q, want cube", conns[1].SSID)
 	}
+	if len(runner.calls) != 2 {
+		t.Errorf("expected 2 nmcli calls (batched), got %d", len(runner.calls))
+	}
 }
 
-func TestListSavedSSIDLookupFailureKeepsProfile(t *testing.T) {
+func TestListSavedSSIDLookupFallsBackAndKeepsProfile(t *testing.T) {
 	runner := &fakeRunner{fn: func(args []string) (string, error) {
-		if strings.HasSuffix(strings.Join(args, " "), "connection show") {
-			return "u1:802-11-wireless:yes:cube\n", nil
+		joined := strings.Join(args, " ")
+		switch joined {
+		case "-t -f UUID,TYPE,AUTOCONNECT,NAME connection show":
+			return "u1:802-11-wireless:yes:cube\nu2:802-11-wireless:no:gone\n", nil
+		case "-t -f 802-11-wireless.ssid connection show uuid u1":
+			return "802-11-wireless.ssid:cube\n", nil
 		}
 		return "", fmt.Errorf("boom")
 	}}
@@ -74,11 +89,14 @@ func TestListSavedSSIDLookupFailureKeepsProfile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSaved: %v", err)
 	}
-	if len(conns) != 1 {
-		t.Fatalf("expected 1 profile, got %d: %+v", len(conns), conns)
+	if len(conns) != 2 {
+		t.Fatalf("expected 2 profiles, got %d: %+v", len(conns), conns)
 	}
-	if conns[0].SSID != "" || conns[0].Name != "cube" {
-		t.Errorf("failed SSID lookup should keep profile with empty SSID, got %+v", conns[0])
+	if conns[0].SSID != "cube" {
+		t.Errorf("fallback lookup should resolve u1 SSID, got %+v", conns[0])
+	}
+	if conns[1].SSID != "" || conns[1].Name != "gone" {
+		t.Errorf("failed SSID lookup should keep profile with empty SSID, got %+v", conns[1])
 	}
 }
 
@@ -176,6 +194,43 @@ func TestConnectRemovesProfileLeftByFailure(t *testing.T) {
 	}
 }
 
+func TestConnectCanceledStillCleansUpNewProfile(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	listCalls := 0
+	cleanupSawLiveCtx := false
+	deleted := false
+
+	runner := &fakeRunner{ctxFn: func(callCtx context.Context, args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.HasSuffix(joined, "connection show"):
+			listCalls++
+			if listCalls == 1 {
+				return "old-uuid:802-11-wireless:yes:Other\n", nil
+			}
+			cleanupSawLiveCtx = callCtx.Err() == nil
+			return "old-uuid:802-11-wireless:yes:Other\nnew-uuid:802-11-wireless:yes:HomeNet\n", nil
+		case strings.Contains(joined, "device wifi connect"):
+			cancel()
+			return "", context.Canceled
+		case joined == "connection delete new-uuid":
+			if callCtx.Err() == nil {
+				deleted = true
+			}
+			return "", nil
+		}
+		return "", fmt.Errorf("unexpected args: %q", args)
+	}}
+
+	err := NewClientWithRunner(runner).Connect(ctx, "HomeNet", "s3cret", "wlan0")
+	if err != context.Canceled {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if !cleanupSawLiveCtx || !deleted {
+		t.Errorf("cleanup after canceled connect failed: liveCtx=%v deleted=%v", cleanupSawLiveCtx, deleted)
+	}
+}
+
 func TestConnectKeepsPreexistingProfile(t *testing.T) {
 	profiles := "old-uuid:802-11-wireless:yes:HomeNet\n"
 	runner := &fakeRunner{fn: func(args []string) (string, error) {
@@ -205,7 +260,7 @@ func TestGetWifiStateAutoDetectsDevice(t *testing.T) {
 		switch strings.Join(args, " ") {
 		case "-t -f DEVICE,TYPE device status":
 			return "eth0:ethernet\nwlan0:wifi\n", nil
-		case "-t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS device show wlan0":
+		case "-t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS,IP6.ADDRESS device show wlan0":
 			return strings.Join([]string{
 				"GENERAL.DEVICE:wlan0",
 				"GENERAL.TYPE:wifi",
@@ -273,7 +328,7 @@ func TestSavedProfileActions(t *testing.T) {
 	runner := &fakeRunner{}
 	c := NewClientWithRunner(runner)
 
-	if err := c.ActivateConnection(context.Background(), "uuid-1"); err != nil {
+	if err := c.ActivateConnection(context.Background(), "uuid-1", "wlan0"); err != nil {
 		t.Fatalf("ActivateConnection: %v", err)
 	}
 	if err := c.SetAutoconnect(context.Background(), "uuid-1", true); err != nil {
@@ -287,10 +342,10 @@ func TestSavedProfileActions(t *testing.T) {
 	}
 
 	want := [][]string{
-		{"--wait", connectWait, "connection", "up", "uuid-1"},
-		{"connection", "modify", "uuid-1", "connection.autoconnect", "yes"},
-		{"connection", "modify", "uuid-1", "connection.autoconnect", "no"},
-		{"connection", "modify", "uuid-1", "802-11-wireless-security.psk", "s3cret"},
+		{"--wait", connectWait, "connection", "up", "uuid", "uuid-1", "ifname", "wlan0"},
+		{"connection", "modify", "uuid", "uuid-1", "connection.autoconnect", "yes"},
+		{"connection", "modify", "uuid", "uuid-1", "connection.autoconnect", "no"},
+		{"connection", "modify", "uuid", "uuid-1", "802-11-wireless-security.psk", "s3cret"},
 	}
 	if len(runner.calls) != len(want) {
 		t.Fatalf("got %d calls, want %d: %q", len(runner.calls), len(want), runner.calls)

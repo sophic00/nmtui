@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 func splitTerse(line string) []string {
@@ -131,6 +132,32 @@ func parseConnectionSSID(out string) string {
 	return ""
 }
 
+// parseBatchConnectionSSIDs parses `nmcli -t -f connection.uuid,802-11-wireless.ssid
+// connection show uuid ...` output into a map from profile UUID to SSID.
+func parseBatchConnectionSSIDs(out string) map[string]string {
+	ssids := make(map[string]string)
+	var curUUID string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		f := splitTerse(line)
+		if len(f) < 2 {
+			continue
+		}
+		switch f[0] {
+		case "connection.uuid":
+			curUUID = strings.Join(f[1:], ":")
+		case "802-11-wireless.ssid":
+			if curUUID != "" {
+				ssids[curUUID] = strings.Join(f[1:], ":")
+			}
+		}
+	}
+	return ssids
+}
+
 func parseRadioState(out string) bool {
 	return strings.TrimSpace(out) == "enabled"
 }
@@ -160,24 +187,32 @@ func parseGeneralStatus(out string) (state, connectivity string, wifiEnabled boo
 func parseDeviceState(out string) (WifiState, error) {
 	var st WifiState
 	var devType, conName, conUUID string
+	var ip4, ip6Global, ip6Local string
 	for _, line := range strings.Split(out, "\n") {
-		f := splitTerse(strings.TrimSpace(line))
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		f := splitTerse(line)
 		if len(f) < 2 {
 			continue
 		}
-		switch f[0] {
-		case "GENERAL.DEVICE":
-			st.Device = f[1]
-		case "GENERAL.TYPE":
-			devType = f[1]
-		case "GENERAL.CONNECTION":
-			if f[1] != "" && f[1] != "--" {
-				conName = f[1]
+		val := strings.Join(f[1:], ":")
+		switch {
+		case f[0] == "GENERAL.DEVICE":
+			st.Device = val
+		case f[0] == "GENERAL.TYPE":
+			devType = val
+		case f[0] == "GENERAL.CONNECTION":
+			if val != "" && val != "--" {
+				conName = val
 			}
-		case "GENERAL.CON-UUID":
-			if f[1] != "" && f[1] != "--" {
-				conUUID = f[1]
+		case f[0] == "GENERAL.CON-UUID":
+			if val != "" && val != "--" {
+				conUUID = val
 			}
+		default:
+			recordDeviceIP(f[0], val, &ip4, &ip6Global, &ip6Local)
 		}
 	}
 	if st.Device == "" {
@@ -186,7 +221,7 @@ func parseDeviceState(out string) (WifiState, error) {
 	if devType != "" && devType != "wifi" {
 		return WifiState{}, fmt.Errorf("%s is not a Wi-Fi device", st.Device)
 	}
-	st.IP = parseDeviceIP(out)
+	st.IP = pickDeviceIP(ip4, ip6Global, ip6Local)
 	if conName != "" {
 		st.Active = ActiveConnection{
 			Device: st.Device,
@@ -198,14 +233,51 @@ func parseDeviceState(out string) (WifiState, error) {
 	return st, nil
 }
 
-func parseDeviceIP(out string) string {
-	for _, line := range strings.Split(out, "\n") {
-		f := splitTerse(strings.TrimSpace(line))
-		if len(f) == 2 && strings.HasPrefix(f[0], "IP4.ADDRESS") && f[1] != "" {
-			return f[1]
+func recordDeviceIP(key, val string, ip4, ip6Global, ip6Local *string) {
+	if val == "" {
+		return
+	}
+	switch {
+	case strings.HasPrefix(key, "IP4.ADDRESS"):
+		if *ip4 == "" {
+			*ip4 = val
+		}
+	case strings.HasPrefix(key, "IP6.ADDRESS"):
+		if strings.HasPrefix(strings.ToLower(val), "fe80:") {
+			if *ip6Local == "" {
+				*ip6Local = val
+			}
+		} else if *ip6Global == "" {
+			*ip6Global = val
 		}
 	}
-	return ""
+}
+
+func pickDeviceIP(ip4, ip6Global, ip6Local string) string {
+	switch {
+	case ip4 != "":
+		return ip4
+	case ip6Global != "":
+		return ip6Global
+	default:
+		return ip6Local
+	}
+}
+
+func parseDeviceIP(out string) string {
+	var ip4, ip6Global, ip6Local string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		f := splitTerse(line)
+		if len(f) < 2 {
+			continue
+		}
+		recordDeviceIP(f[0], strings.Join(f[1:], ":"), &ip4, &ip6Global, &ip6Local)
+	}
+	return pickDeviceIP(ip4, ip6Global, ip6Local)
 }
 
 func parseWifiDevices(out string) []string {
@@ -217,4 +289,29 @@ func parseWifiDevices(out string) []string {
 		}
 	}
 	return devices
+}
+
+// SanitizeSSID replaces control characters so untrusted SSIDs/profile names
+// cannot inject terminal escape sequences or line breaks into output.
+func SanitizeSSID(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			b.WriteRune('?')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// SecurityLabel formats an AccessPoint security string for human display.
+func SecurityLabel(security string) string {
+	if IsOpenSecurity(security) {
+		return "open"
+	}
+	return security
 }
