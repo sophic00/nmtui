@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -27,7 +28,7 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
 		case "status":
 			return runStatus(args[1:], nm.NewClient(), stdout, stderr)
@@ -36,11 +37,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case "speedtest":
 			return runSpeedtest(args[1:], stdout, stderr)
 		case "help":
+			if len(args) > 1 {
+				fmt.Fprintf(stderr, "unexpected argument: %s\n", args[1])
+				return 2
+			}
 			usage(stdout)
 			return 0
 		case "version":
+			if len(args) > 1 {
+				fmt.Fprintf(stderr, "unexpected argument: %s\n", args[1])
+				return 2
+			}
 			fmt.Fprintf(stdout, "nmt %s\n", version)
 			return 0
+		default:
+			fmt.Fprintf(stderr, "unknown command %q\n\n", args[0])
+			usage(stderr)
+			return 2
 		}
 	}
 	return runTUI(args, stdout, stderr)
@@ -51,8 +64,9 @@ func usage(w io.Writer) {
 
 Usage:
   nmt [flags]                                   run the TUI
-  nmt status [--json]                           print Wi-Fi status
-  nmt list [--json] [--rescan] [--interface N]  list nearby networks
+  nmt status [--json] [-i|--interface N]        print Wi-Fi status
+  nmt list [--json] [--rescan] [-i|--interface N]
+                                                list nearby networks
   nmt speedtest [--json] [--quick] [--server U] [--duration D] [--streams N]
   nmt version
   nmt help
@@ -68,15 +82,29 @@ NMT_SPEEDTEST_SERVER.
 `)
 }
 
+func parseFlags(fs *flag.FlagSet, args []string, stderr io.Writer) (exitCode int, ok bool) {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, false
+		}
+		return 2, false
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected argument: %s\n", fs.Arg(0))
+		return 2, false
+	}
+	return 0, true
+}
+
 func runTUI(args []string, stdout, stderr io.Writer) int {
-	cfg, warnings := loadConfig(stderr)
+	cfg, warnings := loadConfig()
 
 	fs := flag.NewFlagSet("nmt", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
 		showVersion bool
 		showHelp    bool
-		iface       = firstNonEmpty(os.Getenv("NMT_INTERFACE"), cfg.Interface)
+		iface       = resolveInterface(cfg)
 	)
 	fs.BoolVar(&showVersion, "v", false, "print version and exit")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
@@ -86,11 +114,8 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&iface, "interface", iface, "Wi-Fi interface to use (e.g. wlan0)")
 	fs.Usage = func() { usage(stderr) }
 
-	if err := fs.Parse(args); err != nil {
-		if err == flag.ErrHelp {
-			return 0
-		}
-		return 2
+	if code, ok := parseFlags(fs, args, stderr); !ok {
+		return code
 	}
 	if showHelp {
 		usage(stdout)
@@ -115,19 +140,9 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	server := firstNonEmpty(os.Getenv("NMT_SPEEDTEST_SERVER"), cfg.SpeedtestServer)
-	full := speedtest.DefaultConfig()
-	quick := speedtest.QuickConfig()
-	if server != "" {
-		full.BaseURL = server
-		quick.BaseURL = server
-	}
-	if cfg.SpeedtestDuration > 0 {
-		full.DownloadFor = cfg.SpeedtestDuration
-		full.UploadFor = cfg.SpeedtestDuration
-	}
-	if cfg.SpeedtestStreams > 0 {
-		full.Streams = cfg.SpeedtestStreams
+	full, quick, serverWarn := resolveSpeedtestConfigs(cfg)
+	if serverWarn != "" {
+		warnings = append(warnings, serverWarn)
 	}
 
 	model := ui.NewModelWithOptions(ui.Options{
@@ -139,6 +154,7 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 		DefaultQuick:   cfg.SpeedtestQuick,
 		Warnings:       warnings,
 	})
+	defer model.Shutdown()
 
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := p.Run(); err != nil {
@@ -148,13 +164,43 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func loadConfig(stderr io.Writer) (config.Config, []string) {
+func loadConfig() (config.Config, []string) {
 	path := firstNonEmpty(os.Getenv("NMT_CONFIG"), config.DefaultPath())
 	cfg, warnings, err := config.Load(path)
 	if err != nil {
-		fmt.Fprintf(stderr, "warning: config: %v\n", err)
+		warnings = append(warnings, fmt.Sprintf("config: %v", err))
 	}
 	return cfg, warnings
+}
+
+func resolveInterface(cfg config.Config) string {
+	return firstNonEmpty(os.Getenv("NMT_INTERFACE"), cfg.Interface)
+}
+
+func resolveSpeedtestConfigs(cfg config.Config) (full, quick speedtest.Config, warn string) {
+	full = speedtest.DefaultConfig()
+	quick = speedtest.QuickConfig()
+
+	server := cfg.SpeedtestServer
+	if env := os.Getenv("NMT_SPEEDTEST_SERVER"); env != "" {
+		if validated, err := config.ValidateServerURL(env); err == nil {
+			server = validated
+		} else {
+			warn = "invalid NMT_SPEEDTEST_SERVER " + env
+		}
+	}
+	if server != "" {
+		full.BaseURL = server
+		quick.BaseURL = server
+	}
+	if cfg.SpeedtestDuration > 0 {
+		full.DownloadFor = cfg.SpeedtestDuration
+		full.UploadFor = cfg.SpeedtestDuration
+	}
+	if cfg.SpeedtestStreams > 0 {
+		full.Streams = cfg.SpeedtestStreams
+	}
+	return full, quick, warn
 }
 
 func firstNonEmpty(values ...string) string {
@@ -176,11 +222,16 @@ type statusOutput struct {
 }
 
 func runStatus(args []string, client *nm.Client, stdout, stderr io.Writer) int {
+	cfg, _ := loadConfig()
+	iface := resolveInterface(cfg)
+
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "print JSON")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	fs.StringVar(&iface, "i", iface, "Wi-Fi interface")
+	fs.StringVar(&iface, "interface", iface, "Wi-Fi interface")
+	if code, ok := parseFlags(fs, args, stderr); !ok {
+		return code
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -196,7 +247,13 @@ func runStatus(args []string, client *nm.Client, stdout, stderr io.Writer) int {
 		State:        st.State,
 		Connectivity: st.Connectivity,
 	}
-	if w, err := client.GetWifiState(ctx, ""); err == nil {
+	w, err := client.GetWifiState(ctx, iface)
+	if err != nil {
+		if iface != "" {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+	} else {
 		out.Device = w.Device
 		out.Connection = w.Active.Name
 		out.IP = w.IP
@@ -210,7 +267,7 @@ func runStatus(args []string, client *nm.Client, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "device: %s\n", out.Device)
 	}
 	if out.Connection != "" {
-		fmt.Fprintf(stdout, "connection: %s\n", out.Connection)
+		fmt.Fprintf(stdout, "connection: %s\n", nm.SanitizeSSID(out.Connection))
 	}
 	if out.IP != "" {
 		fmt.Fprintf(stdout, "ip: %s\n", out.IP)
@@ -231,19 +288,23 @@ type accessPointOutput struct {
 }
 
 func runList(args []string, client *nm.Client, stdout, stderr io.Writer) int {
+	cfg, _ := loadConfig()
+	iface := resolveInterface(cfg)
+
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "print JSON")
 	rescan := fs.Bool("rescan", false, "force a scan")
-	iface := fs.String("interface", "", "Wi-Fi interface")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	fs.StringVar(&iface, "i", iface, "Wi-Fi interface")
+	fs.StringVar(&iface, "interface", iface, "Wi-Fi interface")
+	if code, ok := parseFlags(fs, args, stderr); !ok {
+		return code
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	aps, err := client.ListAccessPoints(ctx, *rescan, *iface)
+	aps, err := client.ListAccessPoints(ctx, *rescan, iface)
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return 1
@@ -275,15 +336,11 @@ func runList(args []string, client *nm.Client, stdout, stderr io.Writer) int {
 		if ap.InUse {
 			marker = "*"
 		}
-		name := ap.SSID
+		name := nm.SanitizeSSID(ap.SSID)
 		if name == "" {
 			name = "(hidden)"
 		}
-		security := ap.Security
-		if nm.IsOpenSecurity(security) {
-			security = "open"
-		}
-		fmt.Fprintf(stdout, "%s %3d%%  %-24s %-14s %s\n", marker, ap.Signal, name, security, ap.Chan)
+		fmt.Fprintf(stdout, "%s %3d%%  %-24s %-14s %s\n", marker, ap.Signal, name, nm.SecurityLabel(ap.Security), ap.Chan)
 	}
 	return 0
 }
@@ -297,43 +354,68 @@ type speedtestOutput struct {
 }
 
 func runSpeedtest(args []string, stdout, stderr io.Writer) int {
+	fileCfg, _ := loadConfig()
+
 	fs := flag.NewFlagSet("speedtest", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "print JSON")
-	quick := fs.Bool("quick", false, "5s down + 5s up, 2 streams")
+	quick := fs.Bool("quick", fileCfg.SpeedtestQuick, "5s down + 5s up, 2 streams")
 	server := fs.String("server", "", "base URL of the speed test server")
 	duration := fs.Duration("duration", 0, "duration of each phase")
 	streams := fs.Int("streams", 0, "parallel streams")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	if code, ok := parseFlags(fs, args, stderr); !ok {
+		return code
 	}
 
-	cfg := speedtest.DefaultConfig()
+	setFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
+
+	full, quickCfg, warn := resolveSpeedtestConfigs(fileCfg)
+	if warn != "" {
+		fmt.Fprintln(stderr, "warning:", warn)
+	}
+	cfg := full
 	if *quick {
-		cfg = speedtest.QuickConfig()
+		cfg = quickCfg
 	}
-	if *server != "" {
-		cfg.BaseURL = strings.TrimRight(*server, "/")
+	if setFlags["server"] {
+		validated, err := config.ValidateServerURL(*server)
+		if err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 2
+		}
+		cfg.BaseURL = validated
 	}
-	if *duration > 0 {
+	if setFlags["duration"] {
+		if *duration <= 0 {
+			fmt.Fprintf(stderr, "error: invalid --duration %s (must be > 0)\n", *duration)
+			return 2
+		}
 		cfg.DownloadFor = *duration
 		cfg.UploadFor = *duration
 	}
-	if *streams > 0 {
+	if setFlags["streams"] {
+		if *streams <= 0 {
+			fmt.Fprintf(stderr, "error: invalid --streams %d (must be > 0)\n", *streams)
+			return 2
+		}
 		cfg.Streams = *streams
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.DownloadFor+cfg.UploadFor+30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.DownloadFor+cfg.UploadFor+35*time.Second)
 	defer cancel()
 
 	var report func(speedtest.Progress)
-	if !*jsonOut {
+	showProgress := !*jsonOut && isTTY(stderr)
+	if showProgress {
 		report = func(p speedtest.Progress) {
-			fmt.Fprintf(stderr, "\r%-8s %s", p.Phase, speedtest.FormatMbps(p.InstantMbps))
+			fmt.Fprintf(stderr, "\r%-8s %-14s", p.Phase, speedtest.FormatMbps(p.InstantMbps))
 		}
 	}
 	res, err := speedtest.Run(ctx, cfg, report)
-	if !*jsonOut {
+	if showProgress {
 		fmt.Fprintln(stderr)
 	}
 	if err != nil {
@@ -357,6 +439,18 @@ func runSpeedtest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "jitter:   %.1f ms\n", res.JitterMs)
 	}
 	return 0
+}
+
+func isTTY(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
 }
 
 func writeJSON(stdout, stderr io.Writer, v any) int {
