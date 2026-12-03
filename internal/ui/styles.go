@@ -90,11 +90,6 @@ var (
 				Foreground(colorSubtle)
 
 	rowSelectedBg = lipgloss.NewStyle().Background(colorSelectBg)
-
-	boxStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("8")).
-			Padding(1, 2)
 )
 
 // signalBars returns a 4-cell ascending bar meter for signal strength (0-100).

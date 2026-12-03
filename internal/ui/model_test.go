@@ -1200,3 +1200,91 @@ func TestFreqBandAndHelpers(t *testing.T) {
 		t.Errorf("smoothProgressBar width = %d, want 20", got)
 	}
 }
+
+func TestTabSwitchingAndHelpModal(t *testing.T) {
+	m := NewModel()
+	m.busy = ""
+	m.width = 90
+	m.height = 24
+	m.layout()
+
+	// tab switches from Nearby -> Saved -> Nearby.
+	m2, _ := m.handleKey(tea.KeyMsg{Type: tea.KeyTab})
+	mod := m2.(Model)
+	if mod.mode != modeSaved {
+		t.Fatalf("tab from list should enter saved mode, got %v", mod.mode)
+	}
+
+	// ? opens Help modal and remembers it came from modeSaved.
+	m3, _ := mod.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	mod3 := m3.(Model)
+	if mod3.mode != modeHelp {
+		t.Fatalf("? should open help modal, got %v", mod3.mode)
+	}
+	if !strings.Contains(mod3.View(), "Keyboard Shortcuts") {
+		t.Errorf("help modal view missing title:\n%s", mod3.View())
+	}
+
+	// esc closes Help back to modeSaved.
+	m4, _ := mod3.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	mod4 := m4.(Model)
+	if mod4.mode != modeSaved {
+		t.Errorf("esc from help should return to modeSaved, got %v", mod4.mode)
+	}
+
+	// tab returns to modeList.
+	m5, _ := mod4.handleKey(tea.KeyMsg{Type: tea.KeyTab})
+	if m5.(Model).mode != modeList {
+		t.Errorf("tab from saved should return to modeList, got %v", m5.(Model).mode)
+	}
+}
+
+func TestSplitPaneInspector(t *testing.T) {
+	m := NewModel()
+	m.busy = ""
+	m.stateLoaded = true
+	m.status = nm.Status{WifiEnabled: true, State: "connected", Connectivity: "full"}
+	m.wifi = nm.WifiState{
+		Device: "wlan0",
+		Active: nm.ActiveConnection{Name: "HomeNet-5G", UUID: "u1", Device: "wlan0"},
+		IP:     "10.0.0.5/24",
+	}
+	m.saved = []nm.SavedConnection{
+		{Name: "Home Profile", SSID: "HomeNet-5G", UUID: "u1", Type: "802-11-wireless", Autoconnect: "yes"},
+	}
+	m.aps = []nm.AccessPoint{
+		{InUse: true, SSID: "HomeNet-5G", BSSID: "AA:BB:CC:DD:EE:01", Mode: "Infra", Chan: "36", Freq: "5180 MHz", Rate: "1200 Mbit/s", Signal: 90, Security: "WPA2 WPA3"},
+	}
+	m.applyFilter()
+	m.rebuildSavedTable()
+
+	// Narrow single-pane (< splitPaneMinWidth) hides the side inspector.
+	m.width = 80
+	m.height = 24
+	m.layout()
+	narrowView := m.View()
+	if strings.Contains(narrowView, "AA:BB:CC:DD:EE:01") {
+		t.Errorf("narrow view should not render split-pane inspector BSSID:\n%s", narrowView)
+	}
+
+	// Wide split-pane (>= splitPaneMinWidth) renders live inspector with BSSID and profile.
+	m.width = 120
+	m.height = 26
+	m.layout()
+	wideView := m.View()
+	for _, want := range []string{"Inspector", "AA:BB:CC:DD:EE:01", "1200 Mbit/s", "Home Profile", "10.0.0.5"} {
+		if !strings.Contains(wideView, want) {
+			t.Errorf("wide split view missing %q:\n%s", want, wideView)
+		}
+	}
+
+	// Saved view in wide mode shows the Profile inspector with in-range signal.
+	m.mode = modeSaved
+	m.layout()
+	savedView := m.View()
+	for _, want := range []string{"Profile", "Active connection", "90%", "5 GHz"} {
+		if !strings.Contains(savedView, want) {
+			t.Errorf("wide saved view missing %q:\n%s", want, savedView)
+		}
+	}
+}

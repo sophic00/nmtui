@@ -76,6 +76,11 @@ func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
+	case key.Matches(msg, keys.Help):
+		m.helpReturn = modeSaved
+		m.mode = modeHelp
+		return m, nil
+
 	case key.Matches(msg, keys.Quit):
 		m.Shutdown()
 		return m, tea.Quit

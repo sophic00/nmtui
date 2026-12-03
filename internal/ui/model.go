@@ -25,6 +25,7 @@ const (
 	modeDetails
 	modeSaved
 	modeHiddenSSID
+	modeHelp
 )
 
 type pwdPurpose int
@@ -95,6 +96,7 @@ type Model struct {
 	mode          mode
 	confirm       confirmKind
 	confirmReturn mode
+	helpReturn    mode
 	pwdPurpose    pwdPurpose
 	busy          string
 	info          string
@@ -111,6 +113,8 @@ type Model struct {
 	height        int
 
 	speedResult      *speedtest.Result
+	speedLastResult  *speedtest.Result
+	speedLastSSID    string
 	speedCfg         speedtest.Config
 	speedFull        speedtest.Config
 	speedQuick       speedtest.Config
@@ -421,7 +425,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setErr(msg.err)
 			return m, nil
 		}
-		m.speedResult = &msg.result
+		resCopy := msg.result
+		m.speedResult = &resCopy
+		m.speedLastResult = &resCopy
+		m.speedLastSSID = m.speedSSID
 		m.setInfo("")
 		return m, nil
 
@@ -455,6 +462,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateSaved(msg)
 	case modeHiddenSSID:
 		return m.updateHiddenSSID(msg)
+	case modeHelp:
+		return m.updateHelp(msg)
 	default:
 		return m.updateList(msg)
 	}

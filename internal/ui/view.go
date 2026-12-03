@@ -9,6 +9,8 @@ import (
 	"nmtui/internal/nm"
 )
 
+const splitPaneMinWidth = 104
+
 func (m *Model) setBusy(s string) {
 	if m.busy == s {
 		return
@@ -66,12 +68,28 @@ func (m Model) isMutatingBusy() bool {
 	return m.busy != "" && m.busy != "scanning" && m.mode != modeSpeedtest
 }
 
+func (m Model) panelWidths(totalWidth int) (listPanelW, inspectorW int) {
+	if totalWidth < splitPaneMinWidth {
+		return totalWidth, 0
+	}
+	inspectorW = totalWidth * 36 / 100
+	if inspectorW < 34 {
+		inspectorW = 34
+	}
+	if inspectorW > 44 {
+		inspectorW = 44
+	}
+	listPanelW = totalWidth - inspectorW - 1
+	return listPanelW, inspectorW
+}
+
 func (m *Model) layout() {
 	if m.width == 0 {
 		return
 	}
 
-	innerW := m.width - 2
+	listPanelW, _ := m.panelWidths(m.width)
+	innerW := listPanelW - 2
 	if innerW < 16 {
 		innerW = 16
 	}
@@ -168,14 +186,6 @@ func (m Model) statusMessage() (string, int) {
 	return strings.Join(rawLines, "\n"), len(rawLines)
 }
 
-func (m Model) renderBox(content string) string {
-	style := boxStyle
-	if m.width > 0 {
-		style = style.MaxWidth(m.width)
-	}
-	return style.Render(content)
-}
-
 func (m Model) renderWidth() int {
 	if m.width > 0 {
 		return m.width
@@ -204,6 +214,8 @@ func (m Model) View() string {
 			modal = m.speedView()
 		case modeDetails:
 			modal = m.detailsView()
+		case modeHelp:
+			modal = m.helpModalView()
 		}
 
 		msg, msgLines := m.statusMessage()
@@ -251,7 +263,7 @@ func (m Model) View() string {
 
 func (m Model) isModalMode() bool {
 	switch m.mode {
-	case modePassword, modeHiddenSSID, modeConfirm, modeSpeedtest, modeDetails:
+	case modePassword, modeHiddenSSID, modeConfirm, modeSpeedtest, modeDetails, modeHelp:
 		return true
 	default:
 		return false
@@ -415,6 +427,7 @@ func (m Model) filterBarView(width int) string {
 }
 
 func (m Model) workspaceView(width int) string {
+	listPanelW, inspectorW := m.panelWidths(width)
 	panelH := m.table.Height() + 2
 	if m.mode == modeSaved {
 		panelH = m.savedTable.Height() + 2
@@ -423,10 +436,23 @@ func (m Model) workspaceView(width int) string {
 		panelH = 5
 	}
 
+	var leftPanel, rightPanel string
 	if m.mode == modeSaved {
-		return m.savedPanelView(width, panelH)
+		leftPanel = m.savedPanelView(listPanelW, panelH)
+		if inspectorW > 0 {
+			rightPanel = m.inspectorSavedView(inspectorW, panelH)
+		}
+	} else {
+		leftPanel = m.listPanelView(listPanelW, panelH)
+		if inspectorW > 0 {
+			rightPanel = m.inspectorAPView(inspectorW, panelH)
+		}
 	}
-	return m.listPanelView(width, panelH)
+
+	if inspectorW > 0 {
+		return lipgloss.JoinHorizontal(lipgloss.Top, leftPanel, " ", rightPanel)
+	}
+	return leftPanel
 }
 
 func (m Model) listPanelView(width, height int) string {
@@ -531,33 +557,6 @@ func deviceIndex(devices []string, cur string) int {
 		}
 	}
 	return 0
-}
-
-func (m Model) detailsView() string {
-	ap := m.detailAP
-	name := nm.SanitizeSSID(ap.SSID)
-	if name == "" {
-		name = "(hidden network)"
-	}
-	var body strings.Builder
-	body.WriteString(boldStyle.Render(name) + "\n\n")
-	fields := [][2]string{
-		{"signal", fmt.Sprintf("%s  %d%%", signalBars(ap.Signal), ap.Signal)},
-		{"security", nm.SecurityLabel(ap.Security)},
-		{"bssid", ap.BSSID},
-		{"channel", ap.Chan},
-		{"frequency", ap.Freq},
-		{"rate", ap.Rate},
-		{"mode", ap.Mode},
-	}
-	for _, f := range fields {
-		if strings.TrimSpace(f[1]) == "" {
-			continue
-		}
-		fmt.Fprintf(&body, "%s  %s\n", dimStyle.Render(fmt.Sprintf("%-9s", f[0])), f[1])
-	}
-	body.WriteString("\n" + dimStyle.Render("esc: close"))
-	return m.renderBox(body.String())
 }
 
 func onOffWord(on bool) string {

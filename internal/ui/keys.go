@@ -22,6 +22,7 @@ type keyMap struct {
 	Hidden       key.Binding
 	Device       key.Binding
 	SwitchTab    key.Binding
+	Help         key.Binding
 	Quit         key.Binding
 
 	SavedConnect     key.Binding
@@ -47,6 +48,7 @@ var keys = keyMap{
 	Hidden:       key.NewBinding(key.WithKeys("h"), key.WithHelp("h", "hidden network")),
 	Device:       key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "switch device")),
 	SwitchTab:    key.NewBinding(key.WithKeys("tab", "shift+tab"), key.WithHelp("tab", "switch tab")),
+	Help:         key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help")),
 	Quit:         key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
 
 	SavedConnect:     key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "connect")),
@@ -61,12 +63,12 @@ var mainBindings = []key.Binding{
 	keys.Connect, keys.Rescan, keys.Toggle, keys.Disconnect,
 	keys.Forget, keys.Details, keys.Filter, keys.Sort,
 	keys.Speedtest, keys.Quicktest, keys.SavedNetwork, keys.Hidden,
-	keys.Device, keys.Quit,
+	keys.Device, keys.Help, keys.Quit,
 }
 
 var savedBindings = []key.Binding{
 	keys.SavedConnect, keys.SavedAutoconnect, keys.SavedPassword,
-	keys.SavedForget, keys.SavedReload, keys.Quit, keys.Back,
+	keys.SavedForget, keys.SavedReload, keys.Help, keys.Quit, keys.Back,
 }
 
 // bindingLines renders key/description pairs with crisp visual hierarchy.

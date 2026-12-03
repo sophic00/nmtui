@@ -128,6 +128,22 @@ func (m Model) updateDetails(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "?":
+		ret := m.helpReturn
+		if ret != modeSaved {
+			ret = modeList
+		}
+		m.mode = ret
+		return m, nil
+	case "q":
+		m.Shutdown()
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
 func (m Model) updateHiddenSSID(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":

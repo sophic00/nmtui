@@ -136,6 +136,11 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.Shutdown()
 		return m, tea.Quit
 
+	case key.Matches(msg, keys.Help):
+		m.helpReturn = modeList
+		m.mode = modeHelp
+		return m, nil
+
 	case key.Matches(msg, keys.Filter):
 		m.filtering = true
 		m.layout()
