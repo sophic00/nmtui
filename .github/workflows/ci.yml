@@ -11,30 +11,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          check-latest: true
-          cache: true
-
-      - name: gofmt
-        run: make fmt-check
-
-      - name: vet
-        run: go vet ./...
-
-      - name: test
-        run: go test -race ./...
-
-      - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-
-      - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+    uses: ./.github/workflows/go-checks.yml
 
   nix:
     runs-on: ubuntu-latest

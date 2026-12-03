@@ -10,6 +10,9 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    uses: ./.github/workflows/go-checks.yml
+
   build:
     strategy:
       matrix:
@@ -42,7 +45,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
