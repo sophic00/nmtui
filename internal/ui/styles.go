@@ -399,7 +399,6 @@ func renderModal(title, body string, maxWidth int, borderColor lipgloss.Terminal
 	panelW := contentW + 6
 	if panelW > maxWidth {
 		panelW = maxWidth
-		contentW = panelW - 6
 	}
 
 	// Add 1 blank top & bottom padding row and 2-space side padding.
