@@ -88,7 +88,7 @@ func (m *Model) layout() {
 		return
 	}
 
-	listPanelW, _ := m.panelWidths(m.width)
+	listPanelW, inspectorW := m.panelWidths(m.width)
 	innerW := listPanelW - 2
 	if innerW < 16 {
 		innerW = 16
@@ -102,6 +102,12 @@ func (m *Model) layout() {
 	m.savedTable.SetColumns(defaultSavedColumns(innerW))
 	m.savedTable.SetWidth(innerW)
 	m.rebuildSavedTable()
+
+	if inspectorW > 0 {
+		m.listPanelRightX = listPanelW
+	} else {
+		m.listPanelRightX = 0
+	}
 
 	// Fixed vertical chrome for list/saved views:
 	//   header (2) + tabBar (1) + panel borders (2) + footer rule (1) + helpLines
@@ -124,11 +130,30 @@ func (m *Model) layout() {
 	m.table.SetHeight(h)
 	m.savedTable.SetHeight(h)
 
+	// Record mouse hit-testing coordinates.
+	m.tabBarY = 2
+	if m.filtering && m.mode == modeList {
+		m.listDataTopY = 7 // header(2) + tab(1) + filter(1) + panelTop(1) + colHeader(1) + colRule(1)
+	} else {
+		m.listDataTopY = 6 // header(2) + tab(1) + panelTop(1) + colHeader(1) + colRule(1)
+	}
+	m.syncTabBounds()
+
 	filterW := m.width - 36
 	if filterW < 12 {
 		filterW = 12
 	}
 	m.filter.Width = filterW
+}
+
+func (m *Model) syncTabBounds() {
+	nearbyLabel := m.nearbyTabText()
+	savedLabel := m.savedTabText()
+	nearbyW := lipgloss.Width(tabActiveStyle.Render(nearbyLabel))
+	savedW := lipgloss.Width(tabActiveStyle.Render(savedLabel))
+	m.nearbyTabEndX = nearbyW
+	m.savedTabStartX = nearbyW + 1
+	m.savedTabEndX = m.savedTabStartX + savedW
 }
 
 func (m Model) nearbyTabText() string {
@@ -243,7 +268,7 @@ func (m Model) View() string {
 		sections = append(sections, m.filterBarView(width))
 	}
 
-	// Main workspace.
+	// Main workspace (single-pane or split-pane with live Inspector).
 	sections = append(sections, m.workspaceView(width))
 
 	// Status toast and mutating busy action banner.

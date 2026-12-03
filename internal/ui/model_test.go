@@ -1165,42 +1165,6 @@ func TestModelWithInjectedClient(t *testing.T) {
 	}
 }
 
-func TestFreqBandAndHelpers(t *testing.T) {
-	if got := freqBand("6135 MHz", "37"); got != "6G" {
-		t.Errorf("freqBand 6GHz = %q", got)
-	}
-	if got := freqBand("5180 MHz", "36"); got != "5G" {
-		t.Errorf("freqBand 5GHz = %q", got)
-	}
-	if got := freqBand("2437 MHz", "6"); got != "2.4G" {
-		t.Errorf("freqBand 2.4GHz = %q", got)
-	}
-	if got := freqBand("", "11"); got != "2.4G" {
-		t.Errorf("freqBand fallback ch 11 = %q", got)
-	}
-	if got := freqBand("", "149"); got != "5G" {
-		t.Errorf("freqBand fallback ch 149 = %q", got)
-	}
-	if got := signalQuality(85); got != "Excellent" {
-		t.Errorf("signalQuality(85) = %q", got)
-	}
-	if got := signalQuality(20); got != "Weak" {
-		t.Errorf("signalQuality(20) = %q", got)
-	}
-	if got := formatBytes(24_500_000); got != "24.5 MB" {
-		t.Errorf("formatBytes = %q", got)
-	}
-	if got := truncateCell("abcdefghij", 6); got != "abcde…" {
-		t.Errorf("truncateCell = %q", got)
-	}
-	if got := lipgloss.Width(sparkline([]float64{10, 50, 100, 75, 25}, 5, accentStyle)); got != 5 {
-		t.Errorf("sparkline width = %d, want 5", got)
-	}
-	if got := lipgloss.Width(smoothProgressBar(0.5, 20, colorAccent)); got != 20 {
-		t.Errorf("smoothProgressBar width = %d, want 20", got)
-	}
-}
-
 func TestTabSwitchingAndHelpModal(t *testing.T) {
 	m := NewModel()
 	m.busy = ""
@@ -1285,6 +1249,167 @@ func TestSplitPaneInspector(t *testing.T) {
 	for _, want := range []string{"Profile", "Active connection", "90%", "5 GHz"} {
 		if !strings.Contains(savedView, want) {
 			t.Errorf("wide saved view missing %q:\n%s", want, savedView)
+		}
+	}
+}
+
+func TestFreqBandAndHelpers(t *testing.T) {
+	if got := freqBand("6135 MHz", "37"); got != "6G" {
+		t.Errorf("freqBand 6GHz = %q", got)
+	}
+	if got := freqBand("5180 MHz", "36"); got != "5G" {
+		t.Errorf("freqBand 5GHz = %q", got)
+	}
+	if got := freqBand("2437 MHz", "6"); got != "2.4G" {
+		t.Errorf("freqBand 2.4GHz = %q", got)
+	}
+	if got := freqBand("", "11"); got != "2.4G" {
+		t.Errorf("freqBand fallback ch 11 = %q", got)
+	}
+	if got := freqBand("", "149"); got != "5G" {
+		t.Errorf("freqBand fallback ch 149 = %q", got)
+	}
+	if got := signalQuality(85); got != "Excellent" {
+		t.Errorf("signalQuality(85) = %q", got)
+	}
+	if got := signalQuality(20); got != "Weak" {
+		t.Errorf("signalQuality(20) = %q", got)
+	}
+	if got := formatBytes(24_500_000); got != "24.5 MB" {
+		t.Errorf("formatBytes = %q", got)
+	}
+	if got := truncateCell("abcdefghij", 6); got != "abcde…" {
+		t.Errorf("truncateCell = %q", got)
+	}
+	if got := lipgloss.Width(sparkline([]float64{10, 50, 100, 75, 25}, 5, accentStyle)); got != 5 {
+		t.Errorf("sparkline width = %d, want 5", got)
+	}
+	if got := lipgloss.Width(smoothProgressBar(0.5, 20, colorAccent)); got != 20 {
+		t.Errorf("smoothProgressBar width = %d, want 20", got)
+	}
+}
+
+func TestMouseClickSelectsRowAndSwitchesTabs(t *testing.T) {
+	m := NewModel()
+	m.busy = ""
+	m.stateLoaded = true
+	m.status.WifiEnabled = true
+	m.aps = []nm.AccessPoint{
+		{SSID: "Net0", Signal: 90},
+		{SSID: "Net1", Signal: 80},
+		{SSID: "Net2", Signal: 70},
+	}
+	m.saved = []nm.SavedConnection{
+		{Name: "Net0", SSID: "Net0", UUID: "u0", Type: "802-11-wireless", Autoconnect: "yes"},
+	}
+	m.applyFilter()
+	m.rebuildSavedTable()
+	m.width = 80
+	m.height = 24
+	m.layout()
+
+	// Click third row in list.
+	m2, _ := m.Update(tea.MouseMsg{
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+		X:      10,
+		Y:      m.listDataTopY + 2,
+	})
+	mod := m2.(Model)
+	if mod.table.Cursor() != 2 {
+		t.Errorf("click on row 2 moved cursor to %d, want 2", mod.table.Cursor())
+	}
+
+	// Click Saved tab in tab bar.
+	m3, _ := mod.Update(tea.MouseMsg{
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+		X:      mod.savedTabStartX + 1,
+		Y:      mod.tabBarY,
+	})
+	if m3.(Model).mode != modeSaved {
+		t.Errorf("click on Saved tab did not switch to modeSaved, got %v", m3.(Model).mode)
+	}
+}
+
+func TestAllModesFitTerminalWidth(t *testing.T) {
+	baseModel := func(w, h int) Model {
+		m := NewModel()
+		m.busy = ""
+		m.stateLoaded = true
+		m.status = nm.Status{WifiEnabled: true, State: "connected", Connectivity: "limited"}
+		m.wifi = nm.WifiState{
+			Device:  "wlan0",
+			Devices: []string{"wlan0", "wlan1"},
+			Active:  nm.ActiveConnection{Name: "VeryLongOfficeNetworkSSID-5GHz", UUID: "u1", Device: "wlan0"},
+			IP:      "192.168.100.242/24",
+		}
+		m.saved = []nm.SavedConnection{
+			{Name: "Home Profile", SSID: "VeryLongOfficeNetworkSSID-5GHz", UUID: "u1", Type: "802-11-wireless", Autoconnect: "yes"},
+			{Name: "Hotel", SSID: "Hotel_Guest", UUID: "u2", Type: "802-11-wireless", Autoconnect: "no"},
+		}
+		m.aps = []nm.AccessPoint{
+			{InUse: true, SSID: "VeryLongOfficeNetworkSSID-5GHz", BSSID: "AA:BB:CC:DD:EE:01", Mode: "Infra", Chan: "36", Freq: "5180 MHz", Rate: "1200 Mbit/s", Signal: 92, Security: "WPA2 WPA3"},
+			{SSID: "CoffeeShop_Open_Guest", BSSID: "AA:BB:CC:DD:EE:02", Mode: "Infra", Chan: "6", Freq: "2437 MHz", Rate: "144 Mbit/s", Signal: 35, Security: "--"},
+		}
+		m.applyFilter()
+		m.rebuildSavedTable()
+		m.width = w
+		m.height = h
+		m.layout()
+		return m
+	}
+
+	sizes := [][2]int{{40, 18}, {54, 20}, {80, 24}, {104, 28}, {140, 36}}
+	for _, sz := range sizes {
+		w, h := sz[0], sz[1]
+		cases := []struct {
+			name  string
+			setup func(*Model)
+		}{
+			{"list", func(m *Model) {}},
+			{"list-filtering", func(m *Model) { m.filtering = true; m.filter.SetValue("office"); m.applyFilter(); m.layout() }},
+			{"list-busy", func(m *Model) { m.setBusy("connecting to CoffeeShop") }},
+			{"list-error", func(m *Model) { m.setErr(errors.New("activation failed: authentication required for network")) }},
+			{"list-wifi-off", func(m *Model) { m.status.WifiEnabled = false; m.setAPs(nil); m.layout() }},
+			{"saved", func(m *Model) { m.mode = modeSaved; m.layout() }},
+			{"password", func(m *Model) { m.openPasswordPrompt(pwdConnect, "CoffeeShop_Open_Guest", nm.SavedConnection{}) }},
+			{"hidden", func(m *Model) { m.mode = modeHiddenSSID }},
+			{"confirm", func(m *Model) { m.mode = modeConfirm; m.confirm = confirmForget; m.pendingForget = m.saved[0] }},
+			{"details", func(m *Model) { m.mode = modeDetails; m.detailAP = m.aps[0] }},
+			{"speedtest-running", func(m *Model) {
+				m.mode = modeSpeedtest
+				m.speedActive = true
+				m.speedSSID = "VeryLongOfficeNetworkSSID-5GHz"
+				m.speedProg = speedtest.Progress{Phase: speedtest.PhaseDownload, Elapsed: 4 * time.Second, TotalBytes: 12_000_000, InstantMbps: 95.4, AvgMbps: 88.2}
+				m.speedDownSamples = []float64{60, 80, 95.4}
+			}},
+			{"speedtest-done", func(m *Model) {
+				m.mode = modeSpeedtest
+				m.speedSSID = "VeryLongOfficeNetworkSSID-5GHz"
+				m.speedDownSamples = []float64{60, 80, 95.4}
+				m.speedUpSamples = []float64{20, 30, 35.1}
+				m.speedResult = &speedtest.Result{DownloadMbps: 95.4, UploadMbps: 35.1, LatencyMs: 14, JitterMs: 2.1}
+			}},
+			{"help", func(m *Model) { m.mode = modeHelp }},
+		}
+
+		for _, tc := range cases {
+			m := baseModel(w, h)
+			tc.setup(&m)
+			view := m.View()
+			lines := strings.Split(view, "\n")
+			for i, line := range lines {
+				if lw := lipgloss.Width(line); lw > w {
+					t.Errorf("%s at %dx%d: line %d width %d > %d: %q", tc.name, w, h, i, lw, w, line)
+				}
+			}
+			// List and saved views must fit exact height cleanly.
+			if m.mode == modeList || m.mode == modeSaved {
+				if len(lines) > h {
+					t.Errorf("%s at %dx%d: height %d > %d", tc.name, w, h, len(lines), h)
+				}
+			}
 		}
 	}
 }

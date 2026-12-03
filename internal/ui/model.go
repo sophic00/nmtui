@@ -112,6 +112,14 @@ type Model struct {
 	width         int
 	height        int
 
+	// Layout coordinates for mouse click hit-testing.
+	tabBarY         int
+	nearbyTabEndX   int
+	savedTabStartX  int
+	savedTabEndX    int
+	listDataTopY    int
+	listPanelRightX int
+
 	speedResult      *speedtest.Result
 	speedLastResult  *speedtest.Result
 	speedLastSSID    string
@@ -480,6 +488,18 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.table.MoveUp(1)
 		case tea.MouseButtonWheelDown:
 			m.table.MoveDown(1)
+		case tea.MouseButtonLeft:
+			if m.handleTabClick(msg.X, msg.Y) {
+				return m, nil
+			}
+			if m.listPanelRightX == 0 || msg.X < m.listPanelRightX {
+				if row := msg.Y - m.listDataTopY; row >= 0 && row < m.table.dataHeight() {
+					idx := m.table.Offset() + row
+					if idx >= 0 && idx < len(m.visible) {
+						m.table.SetCursor(idx)
+					}
+				}
+			}
 		}
 	case modeSaved:
 		switch msg.Button {
@@ -487,7 +507,45 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.savedTable.MoveUp(1)
 		case tea.MouseButtonWheelDown:
 			m.savedTable.MoveDown(1)
+		case tea.MouseButtonLeft:
+			if m.handleTabClick(msg.X, msg.Y) {
+				return m, nil
+			}
+			if m.listPanelRightX == 0 || msg.X < m.listPanelRightX {
+				if row := msg.Y - m.listDataTopY; row >= 0 && row < m.savedTable.dataHeight() {
+					idx := m.savedTable.Offset() + row
+					if idx >= 0 && idx < len(m.saved) {
+						m.savedTable.SetCursor(idx)
+					}
+				}
+			}
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) handleTabClick(x, y int) bool {
+	if y != m.tabBarY || m.tabBarY <= 0 {
+		return false
+	}
+	// Do not switch tabs while a mutating action is running.
+	if m.busy != "" && m.busy != "scanning" {
+		return false
+	}
+	if x >= 0 && x < m.nearbyTabEndX {
+		if m.mode != modeList {
+			m.mode = modeList
+			m.layout()
+		}
+		return true
+	}
+	if x >= m.savedTabStartX && x < m.savedTabEndX {
+		if m.mode != modeSaved {
+			m.mode = modeSaved
+			m.rebuildSavedTable()
+			m.layout()
+		}
+		return true
+	}
+	return false
 }
