@@ -74,8 +74,8 @@ make build            # or: make check (vet + tests), make run, make install
 
 ```sh
 nmt [flags]        # TUI
-nmt status [--json]
-nmt list [--json] [--rescan] [--interface <name>]
+nmt status [--json] [-i|--interface <name>]
+nmt list [--json] [--rescan] [-i|--interface <name>]
 nmt speedtest [--json] [--quick] [--server <url>] [--duration <d>] [--streams <n>]
 nmt version
 nmt help
@@ -85,7 +85,7 @@ nmt help
 
 | Flag | Description |
 | --- | --- |
-| `-i, --interface <name>` | Wi-Fi interface to manage (e.g. `wlan0`) |
+| `-i, --interface <name>` | Wi-Fi interface to manage (TUI, `status`, `list`, e.g. `wlan0`) |
 | `-v, --version` | Print version information and exit |
 | `-h, --help` | Show help information and exit |
 
@@ -169,5 +169,5 @@ main.go              entry point, flags and headless subcommands
 internal/config/     key=value config file loader
 internal/nm/         nmcli wrapper (exec, terse-mode parsing, actions)
 internal/speedtest/  stdlib HTTP speed test (ping + timed download/upload)
-internal/ui/         bubbletea model, keybindings, styles
+internal/ui/         bubbletea model, keybindings, views, styles
 ```

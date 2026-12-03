@@ -31,9 +31,10 @@
           ];
 
           # buildGoModule names the output after the module (nmtui), so
-          # rename it to the installed command.
+          # rename it to the installed command and install the man page.
           postInstall = ''
             mv $out/bin/nmtui $out/bin/nmt
+            install -Dm644 docs/nmt.1 $out/share/man/man1/nmt.1
           '';
 
           doCheck = withChecks;

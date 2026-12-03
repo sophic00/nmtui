@@ -7,11 +7,13 @@ nmt \- terminal UI for managing Wi-Fi with NetworkManager
 .br
 .B nmt status
 .RB [ \-\-json ]
+.RB [ \-i | \-\-interface
+.IR name ]
 .br
 .B nmt list
 .RB [ \-\-json ]
 .RB [ \-\-rescan ]
-.RB [ \-\-interface
+.RB [ \-i | \-\-interface
 .IR name ]
 .br
 .B nmt speedtest
@@ -46,9 +48,9 @@ output for scripting.
 TUI flags:
 .TP
 .BR \-i ", " \-\-interface " " \fIname\fR
-Wi-Fi interface to manage (for example
+Wi-Fi interface to manage (TUI, status, list; for example
 .IR wlan0 ).
-The interface can also be switched at runtime in the TUI.
+In the TUI, the interface can also be switched at runtime.
 .TP
 .BR \-v ", " \-\-version
 Print version information and exit.
