@@ -5,6 +5,8 @@
 A terminal UI for managing Wi-Fi with NetworkManager, built with
 [bubbletea](https://github.com/charmbracelet/bubbletea).
 
+![nmt terminal UI showing nearby Wi-Fi networks and the inspector pane](docs/screenshot.png)
+
 ## Features
 
 - List nearby networks with signal strength, security, and channel
