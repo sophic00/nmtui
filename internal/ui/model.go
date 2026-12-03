@@ -111,17 +111,20 @@ type Model struct {
 	width         int
 	height        int
 
-	speedResult *speedtest.Result
-	speedCfg    speedtest.Config
-	speedFull   speedtest.Config
-	speedQuick  speedtest.Config
-	speedProg   speedtest.Progress
-	speedActive bool
-	speedSSID   string
-	speedCh     chan speedtest.Progress
-	speedCtx    context.Context
-	speedCancel context.CancelFunc
-	speedGen    int
+	speedResult      *speedtest.Result
+	speedCfg         speedtest.Config
+	speedFull        speedtest.Config
+	speedQuick       speedtest.Config
+	speedProg        speedtest.Progress
+	speedDownSamples []float64
+	speedUpSamples   []float64
+	speedDownLast    float64
+	speedActive      bool
+	speedSSID        string
+	speedCh          chan speedtest.Progress
+	speedCtx         context.Context
+	speedCancel      context.CancelFunc
+	speedGen         int
 
 	pollEvery    time.Duration
 	defaultQuick bool
@@ -394,6 +397,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.speedProg = msg.progress
+		m.recordSpeedSample(msg.progress)
 		if m.speedActive && m.speedCh != nil && m.speedCtx != nil {
 			return m, listenSpeedCmd(m.speedCtx, m.speedCh, m.speedGen)
 		}
