@@ -70,6 +70,8 @@
             go_1_27
             gopls
             gnumake
+            go-tools
+            govulncheck
           ];
         };
       });

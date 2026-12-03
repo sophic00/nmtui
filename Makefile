@@ -5,7 +5,10 @@ LDFLAGS := -X main.version=$(VERSION)
 PREFIX ?= /usr/local
 MANDIR ?= $(PREFIX)/share/man/man1
 
-.PHONY: all build test test-race vet fmt fmt-check lint check coverage run install man clean
+STATICCHECK_VERSION := v0.8.2
+GOVULNCHECK_VERSION := v1.10.0
+
+.PHONY: all build test test-race vet fmt fmt-check lint vuln check ci coverage run install man clean
 
 all: build
 
@@ -36,10 +39,19 @@ lint: vet
 	@if command -v staticcheck >/dev/null 2>&1; then \
 		staticcheck ./...; \
 	else \
-		echo "staticcheck not installed; skipping"; \
+		go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...; \
+	fi
+
+vuln:
+	@if command -v govulncheck >/dev/null 2>&1; then \
+		govulncheck ./...; \
+	else \
+		go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...; \
 	fi
 
 check: fmt-check vet test
+
+ci: fmt-check lint test-race vuln
 
 coverage:
 	go test -coverprofile=coverage.out ./...
