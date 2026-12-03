@@ -67,23 +67,20 @@ var savedBindings = []key.Binding{
 	keys.SavedForget, keys.SavedReload, keys.Quit, keys.Back,
 }
 
-// bindingLines renders the key/desc segments with full descriptions. Fitting
-// is handled by wrapParts, which wraps to the terminal width, so no
-// abbreviated labels are needed.
+// bindingLines renders key/description pairs with crisp visual hierarchy.
+// Wrapping to terminal width guarantees no binding is truncated on narrow screens.
 func bindingLines(bindings []key.Binding, width int) []string {
 	parts := make([]string, 0, len(bindings))
 	for _, b := range bindings {
 		h := b.Help()
-		parts = append(parts, dimStyle.Render(h.Key)+" "+h.Desc)
+		parts = append(parts, keyCapStyle.Render(h.Key)+" "+keyDescStyle.Render(h.Desc))
 	}
 	return wrapParts(parts, width)
 }
 
-// wrapParts packs help segments into as few lines as fit within width. The
-// bubbletea renderer truncates overflowing lines, so a fixed one-line help
-// bar would be cut off on narrow terminals; instead we wrap.
+// wrapParts packs help segments into as few lines as fit within width.
 func wrapParts(parts []string, width int) []string {
-	const sep = "  ·  "
+	sep := dimStyle.Render("  ·  ")
 	if width <= 0 {
 		return []string{strings.Join(parts, sep)}
 	}
@@ -119,4 +116,13 @@ func savedHelpLines(width int) []string {
 
 func helpView(width int) string {
 	return strings.Join(helpLines(width), "\n")
+}
+
+// keyHintLine formats a compact horizontal key hint bar for modal footers.
+func keyHintLine(pairs ...[2]string) string {
+	parts := make([]string, 0, len(pairs))
+	for _, p := range pairs {
+		parts = append(parts, keyCapStyle.Render(p[0])+" "+keyDescStyle.Render(p[1]))
+	}
+	return strings.Join(parts, dimStyle.Render("  ·  "))
 }

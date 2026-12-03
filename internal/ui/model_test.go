@@ -1164,3 +1164,39 @@ func TestModelWithInjectedClient(t *testing.T) {
 		t.Errorf("unexpected rendered view:\n%s", view)
 	}
 }
+
+func TestFreqBandAndHelpers(t *testing.T) {
+	if got := freqBand("6135 MHz", "37"); got != "6G" {
+		t.Errorf("freqBand 6GHz = %q", got)
+	}
+	if got := freqBand("5180 MHz", "36"); got != "5G" {
+		t.Errorf("freqBand 5GHz = %q", got)
+	}
+	if got := freqBand("2437 MHz", "6"); got != "2.4G" {
+		t.Errorf("freqBand 2.4GHz = %q", got)
+	}
+	if got := freqBand("", "11"); got != "2.4G" {
+		t.Errorf("freqBand fallback ch 11 = %q", got)
+	}
+	if got := freqBand("", "149"); got != "5G" {
+		t.Errorf("freqBand fallback ch 149 = %q", got)
+	}
+	if got := signalQuality(85); got != "Excellent" {
+		t.Errorf("signalQuality(85) = %q", got)
+	}
+	if got := signalQuality(20); got != "Weak" {
+		t.Errorf("signalQuality(20) = %q", got)
+	}
+	if got := formatBytes(24_500_000); got != "24.5 MB" {
+		t.Errorf("formatBytes = %q", got)
+	}
+	if got := truncateCell("abcdefghij", 6); got != "abcde…" {
+		t.Errorf("truncateCell = %q", got)
+	}
+	if got := lipgloss.Width(sparkline([]float64{10, 50, 100, 75, 25}, 5, accentStyle)); got != 5 {
+		t.Errorf("sparkline width = %d, want 5", got)
+	}
+	if got := lipgloss.Width(smoothProgressBar(0.5, 20, colorAccent)); got != 20 {
+		t.Errorf("smoothProgressBar width = %d, want 20", got)
+	}
+}

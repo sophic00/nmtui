@@ -306,21 +306,6 @@ func (m Model) detailsView() string {
 	return m.renderBox(body.String())
 }
 
-func signalBars(signal int) string {
-	switch {
-	case signal >= 80:
-		return "▂▄▆█"
-	case signal >= 55:
-		return "▂▄▆ "
-	case signal >= 30:
-		return "▂▄  "
-	case signal > 0:
-		return "▂   "
-	default:
-		return ""
-	}
-}
-
 func onOffWord(on bool) string {
 	if on {
 		return "on"

@@ -147,3 +147,17 @@ func (m Model) updateHiddenSSID(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.hiddenInput, cmd = m.hiddenInput.Update(msg)
 	return m, cmd
 }
+
+func (m Model) modalMaxWidth(preferred int) int {
+	if m.width <= 0 {
+		return preferred
+	}
+	w := m.width - 4
+	if w > preferred {
+		w = preferred
+	}
+	if w < 24 {
+		w = m.width
+	}
+	return w
+}
