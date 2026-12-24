@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -96,6 +97,28 @@ func action(t *testing.T, cmd tea.Cmd) actionMsg {
 	return actionMsg{}
 }
 
+func TestMessagesSanitizeNetworkNames(t *testing.T) {
+	const evil = "x\x1b]0;PWNED\x07\x1b[2J"
+	m, _ := connectedModel(t)
+	m.setAPs([]nm.AccessPoint{{SSID: evil, Signal: 50}})
+	for name, show := range map[string]func(*Model){
+		"warning": func(m *Model) { *m, _ = typeKeys(*m, "f") },
+		"busy":    func(m *Model) { *m, _ = typeKeys(*m, "enter") },
+		"info":    func(m *Model) { m.setInfo("connected to " + evil) },
+		"error":   func(m *Model) { m.setErr(errors.New("connect to " + evil)) },
+	} {
+		c := m
+		show(&c)
+		view := c.View()
+		if !strings.Contains(view, "PWNED") {
+			t.Errorf("%s: message not shown", name)
+		}
+		if strings.Contains(view, "\x1b]0;") || strings.Contains(view, "\x1b[2J") {
+			t.Errorf("%s: raw escape sequence from an SSID reached the terminal", name)
+		}
+	}
+}
+
 func TestSavedCursorFollowsProfileAcrossReload(t *testing.T) {
 	m, _ := connectedModel(t)
 	m, _ = typeKeys(m, "F")
@@ -176,6 +199,84 @@ func TestRejectedPasswordReopensPrompt(t *testing.T) {
 	m, _ = send(m, actionMsg{err: errors.New("Error: Timeout expired"), retry: &pwdRetry{ssid: "New"}})
 	if m.mode == modePassword || m.errMsg == "" {
 		t.Errorf("a timeout must not ask for a password (mode=%v err=%q)", m.mode, m.errMsg)
+	}
+}
+
+func TestScanResultsKeptWhenWifiTurnsOn(t *testing.T) {
+	m, _ := connectedModel(t)
+	stale := nextRequestSeq()
+	m.status.WifiEnabled = false
+	m.setAPs(nil)
+	on := true
+	m, _ = send(m, actionMsg{info: "Wi-Fi enabled", rescan: true, radio: &on})
+	if m.busy != "scanning" {
+		t.Errorf("busy = %q, want the scan to be visible", m.busy)
+	}
+	m, _ = send(m, stateMsg{status: nm.Status{WifiEnabled: false}, seq: stale})
+	m, _ = send(m, apsMsg{aps: []nm.AccessPoint{{SSID: "A", Signal: 9}}, seq: nextRequestSeq()})
+	if len(m.aps) != 1 {
+		t.Error("scan results arriving before the status update were dropped")
+	}
+}
+
+func TestPollRefreshesListAndDoesNotPileUp(t *testing.T) {
+	for _, tab := range []mode{modeList, modeSaved} {
+		m, log := connectedModel(t)
+		m.mode = tab
+		if cmd := m.backgroundRefresh(false); cmd == nil {
+			t.Fatalf("tab %v: no refresh", tab)
+		} else {
+			for _, c := range cmd().(tea.BatchMsg) {
+				c()
+			}
+		}
+		if !log.has("general status") || !log.has("wifi list") || !log.has("--rescan no") {
+			t.Errorf("tab %v: poll should refresh state and the cached list, got %q", tab, log.calls)
+		}
+	}
+
+	m, _ := connectedModel(t)
+	m, _ = send(m, pollMsg{})
+	if !m.pollPending {
+		t.Fatal("poll should be marked in flight")
+	}
+	m, _ = send(m, stateMsg{status: m.status, wifi: m.wifi, seq: nextRequestSeq()})
+	if m.pollPending {
+		t.Error("the state reply should allow the next poll")
+	}
+
+	m.busy = "connecting to New"
+	if m.backgroundRefresh(true) != nil {
+		t.Error("no background refresh while an action runs")
+	}
+}
+
+func TestBackgroundListErrorsAreSilent(t *testing.T) {
+	m, _ := connectedModel(t)
+	m, _ = send(m, apsMsg{err: errors.New("boom"), background: true, initial: true, seq: nextRequestSeq()})
+	if m.errMsg != "" || len(m.aps) == 0 {
+		t.Errorf("a failed background refresh should keep the list quietly: err=%q aps=%d", m.errMsg, len(m.aps))
+	}
+}
+
+func TestMessagesExpireButErrorsStay(t *testing.T) {
+	m, _ := connectedModel(t)
+	m, cmd := typeKeys(m, "o")
+	if m.info == "" || cmd == nil {
+		t.Fatal("sorting should show a message with an expiry")
+	}
+	first := clearMsg{gen: m.msgGen}
+	m, _ = typeKeys(m, "o")
+	if m, _ = send(m, first); m.info == "" {
+		t.Error("an old timer must not clear a newer message")
+	}
+	if m, _ = send(m, clearMsg{gen: m.msgGen}); m.info != "" {
+		t.Error("the message should expire")
+	}
+	before := m
+	m.setErr(errors.New("boom"))
+	if _, cmd := send(before, savedMsg{err: errors.New("boom"), seq: nextRequestSeq()}); cmd != nil {
+		t.Error("errors must not get an expiry timer")
 	}
 }
 
@@ -309,5 +410,20 @@ func TestOtherAccessPointsAreListed(t *testing.T) {
 	}
 	if m, _ = typeKeys(m, "i"); !strings.Contains(m.View(), "BB:02") {
 		t.Error("details should list the other access point's BSSID")
+	}
+}
+
+func BenchmarkView(b *testing.B) {
+	m := NewModel()
+	m.stateLoaded, m.status.WifiEnabled, m.busy = true, true, ""
+	for i := 0; i < 200; i++ {
+		m.aps = append(m.aps, nm.AccessPoint{SSID: fmt.Sprintf("net%d", i), Signal: i % 100, Security: "WPA2", Chan: "36"})
+	}
+	m.width, m.height = 140, 45
+	m.applyFilter()
+	m.layout()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = m.View()
 	}
 }

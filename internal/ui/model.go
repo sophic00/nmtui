@@ -91,6 +91,11 @@ type Model struct {
 	savedApplied int
 	stateLoaded  bool
 	stateErr     bool
+	// pollPending is set while a poll's state request is in flight, so slow
+	// nmcli calls cannot pile up.
+	pollPending bool
+	// events receives a value when NetworkManager reports a change.
+	events chan struct{}
 
 	table       scrollTable
 	savedTable  scrollTable
@@ -109,6 +114,7 @@ type Model struct {
 	info          string
 	warnMsg       string
 	errMsg        string
+	msgGen        int // bumped on every message change; expires old timers
 	modalScroll   int
 	filtering     bool
 	connectSSID   string
@@ -237,13 +243,14 @@ func NewModelWithOptions(opts Options) Model {
 		hiddenInput:   hidden,
 		filter:        newFilter("filter networks by SSID…"),
 		savedFilter:   newFilter("filter profiles by name or SSID…"),
+		events:        make(chan struct{}, 1),
 		busy:          "scanning",
 		sort:          parseSortMode(opts.Sort),
 		pollEvery:     opts.PollEvery,
 		speedFull:     opts.SpeedtestFull,
 		speedQuick:    opts.SpeedtestQuick,
 		defaultQuick:  opts.DefaultQuick,
-		warnMsg:       strings.Join(opts.Warnings, " · "),
+		warnMsg:       nm.SanitizeSSID(strings.Join(opts.Warnings, " · ")),
 	}
 	m.syncSortColumn()
 	return m
@@ -280,6 +287,8 @@ func (m Model) Init() tea.Cmd {
 		m.apsCmd(true),
 		m.spinner.Tick,
 		m.pollCmd(),
+		m.watchCmd(),
+		m.listenEventsCmd(),
 	)
 }
 
@@ -314,13 +323,22 @@ func (m *Model) Shutdown() {
 	}
 }
 
+// messageTTL is how long info and warning messages stay up. Errors remain
+// until dismissed or replaced.
+const messageTTL = 6 * time.Second
+
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	after := next.(Model)
 	if after.mode != m.mode {
 		after.modalScroll = 0 // every dialog opens at the top
 	}
-	return after, cmd
+	if after.msgGen == m.msgGen || after.errMsg != "" || (after.info == "" && after.warnMsg == "") {
+		return after, cmd
+	}
+	gen := after.msgGen
+	expire := tea.Tick(messageTTL, func(time.Time) tea.Msg { return clearMsg{gen: gen} })
+	return after, tea.Batch(cmd, expire)
 }
 
 func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -339,15 +357,28 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case pollMsg:
-		var cmds []tea.Cmd
-		cmds = append(cmds, m.pollCmd())
-		scanning := m.busy == "" || m.busy == "scanning"
-		if scanning && m.mode == modeList && !m.speedActive {
-			cmds = append(cmds, m.stateCmd())
+		if m.pollPending {
+			return m, m.pollCmd()
 		}
-		return m, tea.Batch(cmds...)
+		refresh := m.backgroundRefresh(false)
+		m.pollPending = refresh != nil
+		return m, tea.Batch(m.pollCmd(), refresh)
+
+	case netEventMsg:
+		// Changes arrive in bursts; wait for them to settle, then refresh once.
+		return m, tea.Tick(eventSettle, func(time.Time) tea.Msg { return eventRefreshMsg{} })
+
+	case eventRefreshMsg:
+		return m, tea.Batch(m.listenEventsCmd(), m.backgroundRefresh(true))
+
+	case clearMsg:
+		if msg.gen == m.msgGen {
+			m.clearStatus()
+		}
+		return m, nil
 
 	case stateMsg:
+		m.pollPending = false
 		if msg.seq != 0 && msg.seq <= m.stateApplied {
 			return m, nil
 		}
@@ -378,6 +409,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.apsApplied = msg.seq
+		if msg.err != nil && msg.background {
+			return m, nil // the state request reports the problem
+		}
 		if msg.err != nil {
 			showErr := !m.stateLoaded || m.status.WifiEnabled
 			if showErr && !strings.Contains(msg.err.Error(), "No Wi-Fi device found") {
@@ -386,6 +420,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if !m.stateLoaded || m.status.WifiEnabled {
 			m.setAPs(msg.aps)
 			m.rebuildSavedTable()
+			m.syncTabBounds()
+			if m.mode == modeDetails {
+				for _, ap := range m.aps {
+					if ap.Key() == m.detailAP.Key() {
+						m.detailAP = ap
+						break
+					}
+				}
+			}
 		}
 		// The initial cached load must not clear busy: the background
 		// rescan that started alongside it is still running.
@@ -430,7 +473,22 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.setInfo(msg.info)
 		}
-		return m, m.refreshCmd(msg.rescan, msg.refreshSaved)
+		if msg.radio != nil {
+			// Apply the new radio state right away and drop older status
+			// replies, so scan results arriving first are not discarded.
+			m.status.WifiEnabled = *msg.radio
+			m.stateApplied = nextRequestSeq()
+			if !*msg.radio {
+				m.setAPs(nil)
+			}
+			m.layout()
+		}
+		refresh := m.refreshCmd(msg.rescan, msg.refreshSaved)
+		if msg.rescan {
+			m.setBusy("scanning")
+			return m, tea.Batch(refresh, m.spinner.Tick)
+		}
+		return m, refresh
 
 	case speedProgressMsg:
 		if msg.runID != 0 && msg.runID != m.speedGen {

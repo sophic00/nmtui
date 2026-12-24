@@ -25,7 +25,9 @@ type apsMsg struct {
 	// initial marks the startup cached-list load. The full rescan is still
 	// in flight, so busy must stay set until that lands.
 	initial bool
-	seq     int
+	// background marks a poll's cached list load, whose errors stay silent.
+	background bool
+	seq        int
 }
 
 type savedMsg struct {
@@ -39,6 +41,8 @@ type actionMsg struct {
 	err          error
 	rescan       bool
 	refreshSaved bool
+	// radio carries the new Wi-Fi radio state after a successful toggle.
+	radio *bool
 	// retry describes the password prompt to reopen if the password was bad.
 	retry *pwdRetry
 }
@@ -50,6 +54,70 @@ type pwdRetry struct {
 	security string
 	bssid    string
 	conn     nm.SavedConnection
+}
+
+// netEventMsg reports a change seen by `nmcli monitor`; eventRefreshMsg
+// follows once the burst of changes has settled.
+type (
+	netEventMsg     struct{}
+	eventRefreshMsg struct{}
+	clearMsg        struct{ gen int }
+)
+
+const eventSettle = 300 * time.Millisecond
+
+// watchCmd follows NetworkManager changes for the life of the program. Polling
+// carries on either way: it refreshes signal levels, which monitor omits, and
+// covers for monitor when it is unavailable.
+func (m Model) watchCmd() tea.Cmd {
+	client, ctx, events := m.client, m.baseCtx, m.events
+	return func() tea.Msg {
+		_ = client.Watch(ctx, func() {
+			select {
+			case events <- struct{}{}:
+			default: // a refresh is already due
+			}
+		})
+		return nil
+	}
+}
+
+func (m Model) listenEventsCmd() tea.Cmd {
+	ctx, events := m.baseCtx, m.events
+	return func() tea.Msg {
+		select {
+		case <-events:
+			return netEventMsg{}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// backgroundRefresh updates state and the cached network list without touching
+// the busy indicator. It returns nil while an action or speed test runs.
+func (m Model) backgroundRefresh(saved bool) tea.Cmd {
+	if m.speedActive || (m.busy != "" && m.busy != "scanning") {
+		return nil
+	}
+	cmds := []tea.Cmd{m.stateCmd()}
+	// A running rescan is about to deliver newer results than the cache.
+	if m.busy == "" && m.status.WifiEnabled {
+		cmds = append(cmds, m.apsPollCmd())
+	}
+	if saved {
+		cmds = append(cmds, m.savedCmd())
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m Model) apsPollCmd() tea.Cmd {
+	load := m.apsCachedCmd()
+	return func() tea.Msg {
+		msg := load().(apsMsg)
+		msg.background = true
+		return msg
+	}
 }
 
 func (m Model) pollCmd() tea.Cmd {
@@ -123,9 +191,9 @@ func (m Model) toggleCmd(ctx context.Context, on bool) tea.Cmd {
 			return actionMsg{err: err}
 		}
 		if on {
-			return actionMsg{info: "Wi-Fi enabled", rescan: true}
+			return actionMsg{info: "Wi-Fi enabled", rescan: true, radio: &on}
 		}
-		return actionMsg{info: "Wi-Fi disabled"}
+		return actionMsg{info: "Wi-Fi disabled", radio: &on}
 	}
 }
 

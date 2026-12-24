@@ -616,8 +616,8 @@ func TestCanceledActionStaysSilent(t *testing.T) {
 	if mod.info != "cancelled" {
 		t.Errorf("info = %q, want 'cancelled'", mod.info)
 	}
-	if cmd != nil {
-		t.Error("cancelled action should not schedule a refresh")
+	if cmd == nil {
+		t.Error("the message should be scheduled to expire")
 	}
 }
 

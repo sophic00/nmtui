@@ -11,7 +11,11 @@ import (
 
 const splitPaneMinWidth = 104
 
+// Busy, info, warning and error texts often contain SSIDs or profile names, so
+// all of them are sanitized here.
+
 func (m *Model) setBusy(s string) {
+	s = nm.SanitizeSSID(s)
 	if m.busy == s {
 		return
 	}
@@ -20,6 +24,7 @@ func (m *Model) setBusy(s string) {
 }
 
 func (m *Model) clearStatus() {
+	m.msgGen++
 	m.stateErr = false
 	if m.info == "" && m.warnMsg == "" && m.errMsg == "" {
 		return
@@ -31,6 +36,8 @@ func (m *Model) clearStatus() {
 }
 
 func (m *Model) setInfo(s string) {
+	s = nm.SanitizeSSID(s)
+	m.msgGen++
 	m.stateErr = false
 	if m.info == s && m.warnMsg == "" && m.errMsg == "" {
 		return
@@ -42,6 +49,8 @@ func (m *Model) setInfo(s string) {
 }
 
 func (m *Model) setWarn(s string) {
+	s = nm.SanitizeSSID(s)
+	m.msgGen++
 	m.stateErr = false
 	if m.warnMsg == s && m.info == "" && m.errMsg == "" {
 		return
@@ -54,7 +63,8 @@ func (m *Model) setWarn(s string) {
 
 func (m *Model) setErr(err error) {
 	m.stateErr = false
-	msg := err.Error()
+	msg := nm.SanitizeSSID(strings.Join(strings.Fields(err.Error()), " "))
+	m.msgGen++
 	if m.errMsg == msg && m.info == "" && m.warnMsg == "" {
 		return
 	}
