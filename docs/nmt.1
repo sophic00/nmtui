@@ -1,4 +1,4 @@
-.TH NMT 1 "2026-12-03" "nmt 0.5.1" "User Commands"
+.TH NMT 1 "2026-12-24" "nmt 0.5.1" "User Commands"
 .SH NAME
 nmt \- terminal UI for managing Wi-Fi with NetworkManager
 .SH SYNOPSIS
@@ -15,6 +15,13 @@ nmt \- terminal UI for managing Wi-Fi with NetworkManager
 .RB [ \-\-rescan ]
 .RB [ \-i | \-\-interface
 .IR name ]
+.br
+.B nmt connect
+.RB [ \-\-hidden ]
+.RB [ \-\-password\-stdin ]
+.RB [ \-i | \-\-interface
+.IR name ]
+.I ssid
 .br
 .B nmt speedtest
 .RB [ \-\-json ]
@@ -44,11 +51,15 @@ and
 subcommands run headlessly and support
 .B \-\-json
 output for scripting.
+.PP
+.B nmt connect
+joins a network without the TUI. It reuses a saved profile when there is one and
+otherwise asks for the password.
 .SH OPTIONS
 TUI flags:
 .TP
 .BR \-i ", " \-\-interface " " \fIname\fR
-Wi-Fi interface to manage (TUI, status, list; for example
+Wi-Fi interface to manage (TUI, status, list, connect; for example
 .IR wlan0 ).
 In the TUI, the interface can also be switched at runtime.
 .TP
@@ -63,6 +74,13 @@ Show help information and exit.
 .TP
 .B \-\-rescan
 (list) Force a network scan before listing.
+.TP
+.B \-\-hidden
+(connect) The network does not broadcast its name.
+.TP
+.B \-\-password\-stdin
+(connect) Read the password from standard input. For a saved network this also
+replaces the stored password.
 .TP
 .B \-\-quick
 (speedtest) Run the short variant: 5s download + 5s upload with 2 streams.
@@ -83,7 +101,8 @@ Show help information and exit.
 Navigate networks.
 .TP
 .B enter
-Connect to the selected network.
+Connect to the selected network. If the password is rejected, nmt asks for it
+again. On a hidden network, asks for its name first.
 .TP
 .B r
 Rescan.
@@ -113,16 +132,18 @@ Connect to a hidden network by SSID.
 Switch the managed Wi-Fi device when there are several.
 .TP
 .B /
-Filter the network list.
+Filter the network list, or the profiles in the saved networks view.
 .TP
 .B s
-Run a speed test against the active connection.
+Run a speed test against the active connection. It can transfer up to 1.6 GB on a
+fast connection, so nmt asks before the first one.
 .TP
 .B S
 Run a quick speed test.
 .TP
 .B ?
-Toggle the keyboard shortcuts help overlay.
+Toggle the keyboard shortcuts help overlay. On short terminals it scrolls with
+up/down.
 .TP
 .B ctrl+r
 Show or hide the password at the password prompt.
@@ -140,9 +161,9 @@ Configuration is read from
 The format is
 .IR "key = value" ;
 .B #
-starts a comment. Supported keys:
+starts a comment and values may be quoted. Supported keys:
 .IR interface ,
-.IR poll_interval ,
+.IR poll_interval " (minimum 1s),"
 .IR sort " (signal, name, channel, security),"
 .IR speedtest_server ,
 .IR speedtest_duration ,
@@ -162,7 +183,8 @@ Default Wi-Fi interface.
 .TP
 .B NMT_POLL_INTERVAL
 Status polling interval (for example
-.IR 5s ).
+.IR 5s ;
+minimum 1s).
 .TP
 .B NMT_SPEEDTEST_SERVER
 Default speed test server URL.

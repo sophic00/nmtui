@@ -21,10 +21,10 @@
 
 ## Architecture
 
-- `main.go` — CLI parsing, headless `status`/`list`/`speedtest`, config/env precedence, TUI startup.
+- `main.go`, `connect.go` — CLI parsing, headless `status`/`list`/`connect`/`speedtest`, config/env precedence, TUI startup.
 - `internal/nm` — all nmcli access. Go through the `Client`/`Runner` seam; tests inject a fake with `nm.NewClientWithRunner` instead of shelling out.
-- Query output is parsed in nmcli terse mode: when adding a query, pass `-t` and explicit `-f` fields, and parse with `splitTerse` (it handles escaped `:`). SSIDs/profile names are untrusted: render them through `nm.SanitizeSSID`.
-- `internal/ui` — bubbletea model. Async commands live in `commands.go`; read requests carry a sequence number so stale responses are dropped. Use `beginAction()` for cancellable mutating actions and call `Shutdown()` when a test starts async work. Network/saved lists use the custom ANSI-safe `scrollTable` in `scrolllist.go`, not `bubbles/list`.
+- Query output is parsed in nmcli terse mode: when adding a query, pass `-t` and explicit `-f` fields, and parse with `splitTerse` (it handles escaped `:`). SSIDs/profile names are untrusted: render them through `nm.SanitizeSSID` (`setBusy`/`setInfo`/`setWarn`/`setErr` already do). Match profiles to access points with `nm.FindSaved`/`MatchesAP`, never by name.
+- `internal/ui` — bubbletea model. Async commands live in `commands.go`; read requests carry a sequence number so stale responses are dropped. Use `beginAction()` for cancellable mutating actions and call `Shutdown()` when a test starts async work. Dialogs go through `Model.modal`, which keeps them within the terminal height. `nmcli monitor` events and the poll timer both trigger `backgroundRefresh`. Network/saved lists use the custom ANSI-safe `scrollTable` in `scrolllist.go`, not `bubbles/list`.
 - `internal/config` loads the optional key=value file; `internal/speedtest` uses only the standard library.
 
 ## Repo quirks
