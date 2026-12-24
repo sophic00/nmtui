@@ -68,6 +68,8 @@ Usage:
   nmt list [--json] [--rescan] [-i|--interface N]
                                                 list nearby networks
   nmt speedtest [--json] [--quick] [--server U] [--duration D] [--streams N]
+                                                measure speed (a full run can
+                                                use up to 1.6 GB of data)
   nmt version
   nmt help
 
@@ -358,6 +360,7 @@ type speedtestOutput struct {
 	UploadMbps   float64 `json:"upload_mbps"`
 	LatencyMs    float64 `json:"latency_ms"`
 	JitterMs     float64 `json:"jitter_ms"`
+	Interface    string  `json:"interface,omitempty"`
 	Server       string  `json:"server"`
 }
 
@@ -419,6 +422,9 @@ func runSpeedtest(args []string, stdout, stderr io.Writer) int {
 	showProgress := !*jsonOut && isTTY(stderr)
 	if showProgress {
 		report = func(p speedtest.Progress) {
+			if p.Phase == speedtest.PhasePing {
+				return // carries no throughput
+			}
 			fmt.Fprintf(stderr, "\r%-8s %-14s", p.Phase, speedtest.FormatMbps(p.InstantMbps))
 		}
 	}
@@ -437,6 +443,7 @@ func runSpeedtest(args []string, stdout, stderr io.Writer) int {
 			UploadMbps:   res.UploadMbps,
 			LatencyMs:    res.LatencyMs,
 			JitterMs:     res.JitterMs,
+			Interface:    res.Interface,
 			Server:       res.Server,
 		})
 	}
@@ -445,6 +452,9 @@ func runSpeedtest(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "ping:     %.0f ms\n", res.LatencyMs)
 	if res.JitterMs > 0 {
 		fmt.Fprintf(stdout, "jitter:   %.1f ms\n", res.JitterMs)
+	}
+	if res.Interface != "" {
+		fmt.Fprintf(stdout, "via:      %s\n", res.Interface)
 	}
 	return 0
 }

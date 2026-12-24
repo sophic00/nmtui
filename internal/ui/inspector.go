@@ -125,13 +125,16 @@ func (m Model) inspectorAPView(width, height int) string {
 		if c := connectivityNote(m.status.Connectivity); c != "" {
 			extraLines = append(extraLines, dimStyle.Render(padCell("Status", 10, false))+" "+warnStyle.Render(c))
 		}
-		if m.speedLastResult != nil && m.speedLastSSID == ap.SSID {
+		if m.speedLastResult != nil && m.speedLastSSID == m.wifi.Active.Name {
 			r := m.speedLastResult
 			speedTxt := fmt.Sprintf("↓ %s  ↑ %s",
 				speedtest.FormatMbps(r.DownloadMbps),
 				speedtest.FormatMbps(r.UploadMbps),
 			)
 			extraLines = append(extraLines, renderKV("Speed", speedTxt, 10, contentW))
+			if m.speedOffRoute(r.Interface) {
+				extraLines = append(extraLines, renderKV("", "measured via "+r.Interface, 10, contentW))
+			}
 		}
 	}
 	if len(extraLines) > 0 {

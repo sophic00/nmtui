@@ -24,6 +24,29 @@ type speedDoneMsg struct {
 	runID  int
 }
 
+// speedConfirmBytes is the data usage above which a test asks first.
+const speedConfirmBytes = 1_000_000_000
+
+// requestSpeedtest starts a test, first asking once per session when it could
+// use a lot of data or the connection is metered.
+func (m *Model) requestSpeedtest(cfg speedtest.Config) tea.Cmd {
+	limit := cfg.MaxTransfer()
+	if !m.speedAcked && (m.wifi.Metered || limit == 0 || limit > speedConfirmBytes) {
+		m.speedPending = cfg
+		m.confirmReturn = m.mode
+		m.confirm = confirmSpeedtest
+		m.mode = modeConfirm
+		return nil
+	}
+	return m.startSpeedtest(cfg)
+}
+
+// speedOffRoute reports whether a test ran over something other than the
+// managed Wi-Fi device, such as Ethernet or a VPN.
+func (m Model) speedOffRoute(iface string) bool {
+	return iface != "" && m.speedDevice != "" && iface != m.speedDevice
+}
+
 // startSpeedtest enters speedtest mode and launches the time-based
 // download/upload run plus a progress listener. Caller must have checked
 // connection state and busy flag.
@@ -54,6 +77,9 @@ func (m *Model) startSpeedtest(cfg speedtest.Config) tea.Cmd {
 	m.speedUpSamples = nil
 	m.speedDownLast = 0
 	m.speedSSID = m.wifi.Active.Name
+	m.speedDevice = m.wifi.Device
+	m.speedIface = ""
+	m.speedPing = 0
 	m.speedCh = make(chan speedtest.Progress, 32)
 	m.setBusy("speed testing")
 	m.setInfo("")
@@ -149,7 +175,7 @@ func (m Model) updateSpeedtest(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if cfg.DownloadFor <= 0 {
 			cfg = speedtest.DefaultConfig()
 		}
-		return m, m.startSpeedtest(cfg)
+		return m, m.requestSpeedtest(cfg)
 	}
 	return m, nil
 }
@@ -177,9 +203,14 @@ func (m Model) speedView() string {
 	var body strings.Builder
 	body.WriteString(okBoldStyle.Render("● ") + boldStyle.Render(truncateCell(ssid, contentW-2)) + "\n")
 	body.WriteString(dimStyle.Render(truncateCell(meta, contentW)) + "\n")
+	if m.speedOffRoute(m.speedIface) {
+		body.WriteString(warnStyle.Render(truncateCell("! Traffic goes through "+m.speedIface+", not "+m.speedDevice, contentW)) + "\n")
+	}
 	body.WriteString(renderSubtleRule(contentW) + "\n\n")
 
 	cancel := [2]string{"esc", "cancel"}
+	pingLine := okStyle.Render("✓ ") + subtleStyle.Render(padCell("ping", 9, false)) + " " +
+		okBoldStyle.Render(fmt.Sprintf("%.0f ms", m.speedPing)) + "\n"
 
 	if m.speedResult != nil {
 		body.WriteString(m.renderSpeedResult(m.speedResult, contentW))
@@ -205,13 +236,18 @@ func (m Model) speedView() string {
 		body.WriteString(dimStyle.Render("○ upload    pending") + "\n\n")
 		body.WriteString(dimStyle.Render(fmt.Sprintf("Estimated duration ~%.0fs", est)))
 
+	case speedtest.PhasePing:
+		body.WriteString(pingLine)
+		body.WriteString(dimStyle.Render("○ download  pending") + "\n")
+		body.WriteString(dimStyle.Render("○ upload    pending"))
+
 	case speedtest.PhaseDownload:
-		body.WriteString(okStyle.Render("✓ ") + subtleStyle.Render(padCell("ping", 9, false)) + " " + dimStyle.Render("complete") + "\n")
+		body.WriteString(pingLine)
 		body.WriteString(m.renderActivePhase("download", cfg.DownloadFor, colorAccent, m.speedDownSamples, contentW))
 		body.WriteString("\n" + dimStyle.Render("○ upload    pending"))
 
 	default: // PhaseUpload or fallback
-		body.WriteString(okStyle.Render("✓ ") + subtleStyle.Render(padCell("ping", 9, false)) + " " + dimStyle.Render("complete") + "\n")
+		body.WriteString(pingLine)
 		downTxt := dimStyle.Render("complete")
 		if m.speedDownLast > 0 {
 			downTxt = okBoldStyle.Render(speedtest.FormatMbps(m.speedDownLast))

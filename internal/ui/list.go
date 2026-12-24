@@ -302,7 +302,7 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if quick {
 			cfg = m.speedQuick
 		}
-		return m, m.startSpeedtest(cfg)
+		return m, m.requestSpeedtest(cfg)
 	}
 
 	m.table.UpdateKey(msg)

@@ -98,6 +98,9 @@ func (m Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setInfo("")
 			ctx := m.beginAction()
 			return m, tea.Batch(m.forgetCmd(ctx, id, name), m.spinner.Tick)
+		case confirmSpeedtest:
+			m.speedAcked = true
+			return m, m.startSpeedtest(m.speedPending)
 		case confirmDisconnect:
 			name := m.wifi.Active.Name
 			m.setBusy("disconnecting from " + name)
@@ -297,6 +300,16 @@ func (m Model) confirmModalView() string {
 			note = "The active Wi-Fi connection on " + dev + " will be closed."
 		} else {
 			note = "The active Wi-Fi connection will be closed."
+		}
+	case confirmSpeedtest:
+		title = "Speed Test"
+		question = warnBold.Render("!") + "  Run the speed test?"
+		note = "It can use an unlimited amount of data."
+		if n := m.speedPending.MaxTransfer(); n > 0 {
+			note = "It can use up to " + formatBytes(n) + " of data on a fast connection."
+		}
+		if m.wifi.Metered {
+			note += " This connection is marked as metered."
 		}
 	default:
 		title = "Confirm"

@@ -64,6 +64,7 @@ const (
 	confirmNone confirmKind = iota
 	confirmForget
 	confirmDisconnect
+	confirmSpeedtest
 )
 
 type Model struct {
@@ -133,6 +134,11 @@ type Model struct {
 	speedDownLast    float64
 	speedActive      bool
 	speedSSID        string
+	speedDevice      string
+	speedIface       string  // interface the running test really uses
+	speedPing        float64 // latency of the running test, in ms
+	speedAcked       bool    // the user accepted the data usage once
+	speedPending     speedtest.Config
 	speedCh          chan speedtest.Progress
 	speedCtx         context.Context
 	speedCancel      context.CancelFunc
@@ -240,14 +246,6 @@ func parseSortMode(s string) sortMode {
 	default:
 		return sortSignal
 	}
-}
-
-func NewModelWithDevice(device string) Model {
-	return NewModelWithOptions(Options{Device: device})
-}
-
-func NewModel() Model {
-	return NewModelWithDevice("")
 }
 
 // requestSeq numbers asynchronous nmcli requests across the program so stale
@@ -418,6 +416,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.speedProg = msg.progress
+		if msg.progress.Phase == speedtest.PhasePing {
+			m.speedPing = msg.progress.LatencyMs
+			m.speedIface = msg.progress.Interface
+		}
 		m.recordSpeedSample(msg.progress)
 		if m.speedActive && m.speedCh != nil && m.speedCtx != nil {
 			return m, listenSpeedCmd(m.speedCtx, m.speedCh, m.speedGen)

@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"nmtui/internal/nm"
+	"nmtui/internal/speedtest"
 )
 
 // callLog is a Runner that records every nmcli call.
@@ -120,6 +121,44 @@ func TestOpenTwinIsNotTheSavedNetwork(t *testing.T) {
 	}
 }
 
+func TestLargeSpeedtestAsksOnce(t *testing.T) {
+	m, _ := connectedModel(t)
+	m, _ = typeKeys(m, "s")
+	if m.mode != modeConfirm || !strings.Contains(m.View(), "1.60 GB") {
+		t.Fatalf("a full test should ask first and name the data use (mode=%v)", m.mode)
+	}
+	if m, _ = typeKeys(m, "n"); m.mode != modeList || m.speedActive {
+		t.Error("declining should not start a test")
+	}
+	m, _ = typeKeys(m, "s", "y")
+	if m.mode != modeSpeedtest || !m.speedActive {
+		t.Fatal("confirming should start the test")
+	}
+	if m, _ = typeKeys(m, "esc", "s"); m.mode != modeSpeedtest {
+		t.Error("it should only ask once per session")
+	}
+	_, _ = typeKeys(m, "esc")
+
+	m, _ = connectedModel(t)
+	m.wifi.Metered = true
+	if m, _ = typeKeys(m, "S"); m.mode != modeConfirm || !strings.Contains(m.View(), "metered") {
+		t.Error("even a quick test should ask on a metered connection")
+	}
+}
+
+func TestSpeedtestNamesTheRealInterface(t *testing.T) {
+	m, _ := connectedModel(t)
+	m, _ = typeKeys(m, "S")
+	m, _ = send(m, speedProgressMsg{runID: m.speedGen, progress: speedtest.Progress{Phase: speedtest.PhasePing, LatencyMs: 12, Interface: "tun0"}})
+	if view := m.View(); !strings.Contains(view, "Traffic goes through tun0, not wlan0") || !strings.Contains(view, "12 ms") {
+		t.Errorf("view should warn about the route and show the ping:\n%s", view)
+	}
+	m, _ = send(m, speedProgressMsg{runID: m.speedGen, progress: speedtest.Progress{Phase: speedtest.PhasePing, LatencyMs: 12, Interface: "wlan0"}})
+	if strings.Contains(m.View(), "Traffic goes") {
+		t.Error("no warning expected when the test uses the Wi-Fi device")
+	}
+}
+
 func TestHelpScrollsOnShortTerminals(t *testing.T) {
 	m, _ := connectedModel(t)
 	m.width, m.height = 60, 24
@@ -135,6 +174,20 @@ func TestHelpScrollsOnShortTerminals(t *testing.T) {
 	end := m.modalScroll
 	if m, _ = typeKeys(m, "j"); m.modalScroll != end {
 		t.Error("scrolling must stop at the end")
+	}
+}
+
+func TestDialogsOpenUnscrolled(t *testing.T) {
+	m, _ := connectedModel(t)
+	m.width, m.height = 60, 8
+	m.layout()
+	m, _ = typeKeys(m, "?", "G")
+	if m.modalScroll == 0 {
+		t.Fatal("help should be scrolled")
+	}
+	m, _ = typeKeys(m, "esc", "s")
+	if v := m.View(); !strings.Contains(v, "Run the speed test?") {
+		t.Errorf("the help scroll position leaked into the next dialog:\n%s", v)
 	}
 }
 

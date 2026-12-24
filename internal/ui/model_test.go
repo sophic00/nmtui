@@ -16,6 +16,13 @@ import (
 	"nmtui/internal/speedtest"
 )
 
+// NewModel returns a model that never asks before a speed test.
+func NewModel() Model {
+	m := NewModelWithOptions(Options{Client: nm.NewClientWithRunner(uiFakeRunner{fn: func([]string) (string, error) { return "", nil }})})
+	m.speedAcked = true
+	return m
+}
+
 var errTestSpeed = errors.New("boom")
 
 func TestSignalBars(t *testing.T) {

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,15 +96,22 @@ type Result struct {
 	LatencyMs    float64
 	JitterMs     float64
 	Server       string
-	At           time.Time
+	// Interface is the network interface the traffic actually used. It follows
+	// the system route, so it can be Ethernet or a VPN. Empty when unknown.
+	Interface string
+	At        time.Time
 }
 
+// Progress is one live update. The single PhasePing update is sent when the
+// latency measurement is done and only sets LatencyMs and Interface.
 type Progress struct {
 	Phase       string
 	Elapsed     time.Duration
 	TotalBytes  int64
 	InstantMbps float64
 	AvgMbps     float64
+	LatencyMs   float64
+	Interface   string
 }
 
 func FormatMbps(m float64) string {
@@ -157,12 +166,21 @@ func Run(ctx context.Context, cfg Config, report func(Progress)) (Result, error)
 		return res, err
 	}
 
-	latency, jitter, err := runPing(ctx, client, cfg)
+	// The first request opens the connection the rest of the test reuses.
+	var localAddr net.Addr
+	pingCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { localAddr = info.Conn.LocalAddr() },
+	})
+	latency, jitter, err := runPing(pingCtx, client, cfg)
 	if err != nil {
 		return res, err
 	}
 	res.LatencyMs = latency
 	res.JitterMs = jitter
+	res.Interface = interfaceFor(localAddr)
+	if report != nil {
+		report(Progress{Phase: PhasePing, LatencyMs: latency, Interface: res.Interface})
+	}
 
 	down, err := runDownload(ctx, client, cfg, report)
 	if err != nil {
@@ -177,6 +195,35 @@ func Run(ctx context.Context, cfg Config, report func(Progress)) (Result, error)
 	res.UploadMbps = up
 
 	return res, nil
+}
+
+// interfaceFor returns the name of the interface that owns addr, or "".
+func interfaceFor(addr net.Addr) string {
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok {
+		return ""
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(tcp.IP) {
+				return iface.Name
+			}
+		}
+	}
+	return ""
+}
+
+// MaxTransfer is the most data a run with cfg can use, or 0 for unlimited.
+func (c Config) MaxTransfer() int64 {
+	return 2 * max(c.MaxBytes, 0)
 }
 
 func runPing(ctx context.Context, client *http.Client, cfg Config) (latencyMs, jitterMs float64, err error) {

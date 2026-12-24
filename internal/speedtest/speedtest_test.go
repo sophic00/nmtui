@@ -85,7 +85,10 @@ func TestRunAgainstLocalServer(t *testing.T) {
 	var progressCalls atomic.Int64
 	res, err := Run(context.Background(), cfg, func(p Progress) {
 		progressCalls.Add(1)
-		if p.Phase != PhaseDownload && p.Phase != PhaseUpload {
+		if p.Phase == PhasePing && (p.LatencyMs <= 0 || p.Interface != "lo") {
+			t.Errorf("ping update = %+v, want latency and the loopback interface", p)
+		}
+		if p.Phase != PhasePing && p.Phase != PhaseDownload && p.Phase != PhaseUpload {
 			t.Errorf("unexpected progress phase %q", p.Phase)
 		}
 	})
