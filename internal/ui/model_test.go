@@ -102,25 +102,25 @@ func TestSavedFor(t *testing.T) {
 		{Name: "legacy", UUID: "uuid-3", Type: "802-11-wireless"}, // SSID lookup failed
 		{Name: "vpn-home", UUID: "uuid-4", Type: "tun"},
 	}
-	if got := m.savedFor("HOME-5G"); got == nil || got.Name != "Home Profile" {
+	if got := m.savedFor(nm.AccessPoint{SSID: "HOME-5G"}); got == nil || got.Name != "Home Profile" {
 		t.Errorf("savedFor(HOME-5G) = %+v, want profile 'Home Profile'", got)
 	}
-	if m.savedFor("Home Profile") != nil {
+	if m.savedFor(nm.AccessPoint{SSID: "Home Profile"}) != nil {
 		t.Error("savedFor should match the profile SSID, not its renamed name")
 	}
-	if m.savedFor("cube") == nil {
+	if m.savedFor(nm.AccessPoint{SSID: "cube"}) == nil {
 		t.Error("savedFor(cube) should find profile")
 	}
-	if m.savedFor("legacy") == nil {
+	if m.savedFor(nm.AccessPoint{SSID: "legacy"}) == nil {
 		t.Error("savedFor(legacy) should fall back to the profile name when SSID is unknown")
 	}
-	if m.savedFor("vpn-home") != nil {
+	if m.savedFor(nm.AccessPoint{SSID: "vpn-home"}) != nil {
 		t.Error("savedFor(vpn-home) should ignore non-wifi profiles")
 	}
-	if m.savedFor("nope") != nil {
+	if m.savedFor(nm.AccessPoint{SSID: "nope"}) != nil {
 		t.Error("savedFor(nope) should be nil")
 	}
-	if m.savedFor("") != nil {
+	if m.savedFor(nm.AccessPoint{}) != nil {
 		t.Error("savedFor(empty) should be nil")
 	}
 }

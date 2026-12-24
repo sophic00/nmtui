@@ -74,24 +74,39 @@ func parseWifiList(out string) []AccessPoint {
 		return aps[i].Signal > aps[j].Signal
 	})
 
-	seen := make(map[string]bool, len(aps))
-	deduped := make([]AccessPoint, 0, len(aps))
+	return groupAccessPoints(aps)
+}
+
+// groupAccessPoints folds access points of the same network into one entry,
+// keeping the first (in use or strongest) as its representative. Open and
+// protected networks sharing an SSID stay separate, so an open impostor cannot
+// hide or replace the real network.
+func groupAccessPoints(aps []AccessPoint) []AccessPoint {
+	index := make(map[string]int, len(aps))
+	grouped := make([]AccessPoint, 0, len(aps))
 	for _, ap := range aps {
-		key := ap.SSID
-		if key == "" {
-			// Hidden networks have no SSID; keep one row per BSSID so
-			// the same network is not listed repeatedly.
-			key = ap.BSSID
-		}
-		if key != "" {
-			if seen[key] {
+		if key := ap.Key(); key != "" {
+			if i, ok := index[key]; ok {
+				grouped[i].Others = append(grouped[i].Others, ap)
 				continue
 			}
-			seen[key] = true
+			index[key] = len(grouped)
 		}
-		deduped = append(deduped, ap)
+		grouped = append(grouped, ap)
 	}
-	return deduped
+	return grouped
+}
+
+// Key identifies the network an access point belongs to across scans. Hidden
+// networks have no SSID, so their BSSID is the only stable key.
+func (ap AccessPoint) Key() string {
+	if ap.SSID == "" {
+		return ap.BSSID
+	}
+	if NeedsPassword(ap.Security) {
+		return ap.SSID + "\x00protected"
+	}
+	return ap.SSID + "\x00open"
 }
 
 func parseSavedConnections(out string) []SavedConnection {
@@ -116,46 +131,48 @@ func parseSavedConnections(out string) []SavedConnection {
 	return conns
 }
 
-// parseConnectionSSID extracts the value of the 802-11-wireless.ssid property
-// from `nmcli -t -f 802-11-wireless.ssid connection show <uuid>` output.
-func parseConnectionSSID(out string) string {
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		f := splitTerse(line)
-		if len(f) >= 2 && f[0] == "802-11-wireless.ssid" {
-			return strings.Join(f[1:], ":")
-		}
-	}
-	return ""
+type profileProps struct {
+	ssid    string
+	keyMgmt string
 }
 
-// parseBatchConnectionSSIDs parses `nmcli -t -f connection.uuid,802-11-wireless.ssid
-// connection show uuid ...` output into a map from profile UUID to SSID.
-func parseBatchConnectionSSIDs(out string) map[string]string {
-	ssids := make(map[string]string)
-	var curUUID string
+// parseProfileProps parses `nmcli -t -f <savedProps> connection show uuid ...`
+// output into a map keyed by profile UUID. nmcli omits key-mgmt for profiles
+// without security.
+func parseProfileProps(out string) map[string]profileProps {
+	props := make(map[string]profileProps)
+	var uuid string
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimRight(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
 		f := splitTerse(line)
 		if len(f) < 2 {
 			continue
 		}
+		val := strings.Join(f[1:], ":")
+		if f[0] == "connection.uuid" {
+			uuid = val
+			continue
+		}
+		p := props[uuid]
 		switch f[0] {
-		case "connection.uuid":
-			curUUID = strings.Join(f[1:], ":")
 		case "802-11-wireless.ssid":
-			if curUUID != "" {
-				ssids[curUUID] = strings.Join(f[1:], ":")
-			}
+			p.ssid = val
+		case "802-11-wireless-security.key-mgmt":
+			p.keyMgmt = val
+		default:
+			continue
+		}
+		props[uuid] = p
+	}
+	return props
+}
+
+func applyProfileProps(conns []SavedConnection, props map[string]profileProps) {
+	for i := range conns {
+		if p, ok := props[conns[i].UUID]; ok {
+			conns[i].SSID, conns[i].KeyMgmt, conns[i].Resolved = p.ssid, p.keyMgmt, true
 		}
 	}
-	return ssids
 }
 
 func parseRadioState(out string) bool {
@@ -211,6 +228,8 @@ func parseDeviceState(out string) (WifiState, error) {
 			if val != "" && val != "--" {
 				conUUID = val
 			}
+		case f[0] == "GENERAL.METERED":
+			st.Metered = strings.HasPrefix(val, "yes")
 		default:
 			recordDeviceIP(f[0], val, &ip4, &ip6Global, &ip6Local)
 		}
@@ -264,22 +283,6 @@ func pickDeviceIP(ip4, ip6Global, ip6Local string) string {
 	}
 }
 
-func parseDeviceIP(out string) string {
-	var ip4, ip6Global, ip6Local string
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		f := splitTerse(line)
-		if len(f) < 2 {
-			continue
-		}
-		recordDeviceIP(f[0], strings.Join(f[1:], ":"), &ip4, &ip6Global, &ip6Local)
-	}
-	return pickDeviceIP(ip4, ip6Global, ip6Local)
-}
-
 func parseWifiDevices(out string) []string {
 	var devices []string
 	for _, line := range strings.Split(out, "\n") {
@@ -292,14 +295,15 @@ func parseWifiDevices(out string) []string {
 }
 
 // SanitizeSSID replaces control characters so untrusted SSIDs/profile names
-// cannot inject terminal escape sequences or line breaks into output.
+// cannot inject terminal escape sequences or line breaks into output, and
+// invisible direction marks so they cannot reorder the text around them.
 func SanitizeSSID(s string) string {
 	if s == "" {
 		return ""
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 			b.WriteRune('?')
 		} else {
 			b.WriteRune(r)

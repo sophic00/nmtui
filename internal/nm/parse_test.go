@@ -236,21 +236,28 @@ func TestParseDeviceState(t *testing.T) {
 	}
 }
 
-func TestParseDeviceIP(t *testing.T) {
+func TestPickDeviceIP(t *testing.T) {
+	ip := func(addrs string) string {
+		st, err := parseDeviceState("GENERAL.DEVICE:wlan0\nGENERAL.TYPE:wifi\n" + addrs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.IP
+	}
 	out := "IP4.ADDRESS[1]:172.16.170.93/21\nIP4.ADDRESS[2]:10.0.0.5/24\n"
-	if ip := parseDeviceIP(out); ip != "172.16.170.93/21" {
-		t.Errorf("got %q, want 172.16.170.93/21", ip)
+	if got := ip(out); got != "172.16.170.93/21" {
+		t.Errorf("got %q, want 172.16.170.93/21", got)
 	}
 	ipv6Only := "IP6.ADDRESS[1]:fe80::1/64\nIP6.ADDRESS[2]:2001:db8::1/64\n"
-	if ip := parseDeviceIP(ipv6Only); ip != "2001:db8::1/64" {
-		t.Errorf("got %q, want global IPv6 2001:db8::1/64", ip)
+	if got := ip(ipv6Only); got != "2001:db8::1/64" {
+		t.Errorf("got %q, want global IPv6 2001:db8::1/64", got)
 	}
 	linkLocal := "IP6.ADDRESS[1]:fe80::1/64\n"
-	if ip := parseDeviceIP(linkLocal); ip != "fe80::1/64" {
-		t.Errorf("got %q, want fe80::1/64 fallback", ip)
+	if got := ip(linkLocal); got != "fe80::1/64" {
+		t.Errorf("got %q, want fe80::1/64 fallback", got)
 	}
-	if ip := parseDeviceIP(""); ip != "" {
-		t.Errorf("empty output should give empty IP, got %q", ip)
+	if got := ip(""); got != "" {
+		t.Errorf("empty output should give empty IP, got %q", got)
 	}
 }
 
@@ -278,38 +285,18 @@ func TestIsOpenSecurity(t *testing.T) {
 	}
 }
 
-func TestParseConnectionSSID(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{"plain", "802-11-wireless.ssid:cube\n", "cube"},
-		{"escaped colon", `802-11-wireless.ssid:HOME\:5G`, "HOME:5G"},
-		{"empty ssid", "802-11-wireless.ssid:\n", ""},
-		{"unexpected property", "connection.id:cube\n", ""},
-		{"blank input", "", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := parseConnectionSSID(tt.in); got != tt.want {
-				t.Errorf("parseConnectionSSID(%q) = %q, want %q", tt.in, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestParseBatchConnectionSSIDs(t *testing.T) {
+func TestParseProfileProps(t *testing.T) {
 	out := strings.Join([]string{
 		"connection.uuid:u1",
 		`802-11-wireless.ssid:HOME\:5G`,
+		"802-11-wireless-security.key-mgmt:wpa-psk",
 		"",
 		"connection.uuid:u2",
-		"802-11-wireless.ssid:cube",
+		"802-11-wireless.ssid:cube", // open: nmcli prints no key-mgmt line
 	}, "\n")
-	got := parseBatchConnectionSSIDs(out)
-	if got["u1"] != "HOME:5G" || got["u2"] != "cube" || len(got) != 2 {
-		t.Errorf("parseBatchConnectionSSIDs = %+v", got)
+	got := parseProfileProps(out)
+	if got["u1"] != (profileProps{"HOME:5G", "wpa-psk"}) || got["u2"] != (profileProps{"cube", ""}) || len(got) != 2 {
+		t.Errorf("parseProfileProps = %+v", got)
 	}
 }
 
@@ -324,6 +311,7 @@ func TestSanitizeSSID(t *testing.T) {
 		{"Line\nBreak\rReturn", "Line?Break?Return"},
 		{"Tab\tSeparated", "Tab?Separated"},
 		{"Emoji 🔥 Network 🚀", "Emoji 🔥 Network 🚀"},
+		{"Bidi\u202egnp", "Bidi?gnp"},
 		{"", ""},
 	}
 	for _, tt := range tests {

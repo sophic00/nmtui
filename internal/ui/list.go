@@ -208,7 +208,7 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setWarn("cannot forget: hidden network has no SSID")
 			return m, nil
 		}
-		conn := m.savedFor(ap.SSID)
+		conn := m.savedFor(ap)
 		if conn == nil {
 			m.setWarn("no saved profile for " + ap.SSID)
 			return m, nil
@@ -319,13 +319,19 @@ func (m Model) startConnect(ap nm.AccessPoint) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	dev := m.targetDevice()
-	if m.savedFor(ap.SSID) != nil || nm.IsOpenSecurity(ap.Security) {
+	bssid := nm.AmbiguousBSSID(m.aps, ap)
+	saved := m.savedFor(ap)
+	if saved != nil || !nm.NeedsPassword(ap.Security) {
 		m.setBusy("connecting to " + ap.SSID)
 		m.setInfo("")
 		ctx := m.beginAction()
-		return m, tea.Batch(m.connectCmd(ctx, ap.SSID, "", dev), m.spinner.Tick)
+		if saved != nil {
+			return m, tea.Batch(m.activateSavedCmd(ctx, saved.UUID, savedDisplayName(*saved), dev), m.spinner.Tick)
+		}
+		req := nm.ConnectRequest{SSID: ap.SSID, Device: dev, BSSID: bssid}
+		return m, tea.Batch(m.connectCmd(ctx, req), m.spinner.Tick)
 	}
-	if strings.Contains(ap.Security, "802.1X") {
+	if nm.IsEnterprise(ap.Security) {
 		m.setWarn("802.1X enterprise network requires a pre-configured profile")
 		return m, nil
 	}
@@ -348,7 +354,7 @@ func (m *Model) setAPs(aps []nm.AccessPoint) {
 func (m *Model) applyFilter() {
 	var selectedKey string
 	if cur := m.table.Cursor(); cur >= 0 && cur < len(m.visible) {
-		selectedKey = apKey(m.visible[cur])
+		selectedKey = m.visible[cur].Key()
 	}
 
 	q := strings.ToLower(strings.TrimSpace(m.filter.Value()))
@@ -363,7 +369,7 @@ func (m *Model) applyFilter() {
 
 	if selectedKey != "" {
 		for i, ap := range m.visible {
-			if apKey(ap) == selectedKey {
+			if ap.Key() == selectedKey {
 				m.table.SetCursor(i)
 				return
 			}
@@ -397,7 +403,7 @@ func (m *Model) rebuildListRows() {
 		if hidden {
 			name = "(hidden network)"
 		}
-		isSaved := !hidden && m.savedFor(ap.SSID) != nil
+		isSaved := !hidden && m.savedFor(ap) != nil
 
 		statusCell := tableCell{Plain: "", Style: dimStyle}
 		if ap.InUse {
@@ -479,15 +485,6 @@ func (m *Model) rebuildListRows() {
 	m.table.SetRows(rows)
 }
 
-// apKey identifies an access point across list updates. Hidden networks have
-// no SSID, so their BSSID is the only stable key.
-func apKey(ap nm.AccessPoint) string {
-	if ap.SSID != "" {
-		return ap.SSID
-	}
-	return ap.BSSID
-}
-
 // sortAPs orders access points for display, keeping the active connection(s)
 // first regardless of the chosen sort mode.
 func sortAPs(aps []nm.AccessPoint, mode sortMode) {
@@ -532,36 +529,15 @@ func (m Model) selectedAP() nm.AccessPoint {
 	return nm.AccessPoint{}
 }
 
-func (m Model) savedFor(ssid string) *nm.SavedConnection {
-	if ssid == "" {
-		return nil
-	}
-	for i := range m.saved {
-		conn := &m.saved[i]
-		if conn.Type != "" && conn.Type != "802-11-wireless" {
-			continue
-		}
-		// Match on the profile's SSID: users can rename profiles, so the
-		// profile Name is not a reliable key.
-		if conn.SSID == ssid {
-			return conn
-		}
-		// Fall back to the profile name when the SSID lookup failed.
-		if conn.SSID == "" && conn.Name == ssid {
-			return conn
-		}
-	}
-	return nil
+// savedFor returns the saved profile that would be used for ap, or nil.
+func (m Model) savedFor(ap nm.AccessPoint) *nm.SavedConnection {
+	return nm.FindSaved(m.saved, ap)
 }
 
 // apForSaved locates a matching nearby access point for a saved profile.
 func (m Model) apForSaved(c nm.SavedConnection) *nm.AccessPoint {
-	target := savedDisplayName(c)
-	if target == "" {
-		return nil
-	}
 	for i := range m.aps {
-		if m.aps[i].SSID == target {
+		if c.MatchesAP(m.aps[i]) {
 			return &m.aps[i]
 		}
 	}

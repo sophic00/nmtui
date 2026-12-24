@@ -55,7 +55,7 @@ func (m Model) updatePassword(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setBusy("connecting to " + ssid)
 			m.setInfo("")
 			ctx := m.beginAction()
-			return m, tea.Batch(m.connectHiddenCmd(ctx, ssid, pw, m.targetDevice()), m.spinner.Tick)
+			return m, tea.Batch(m.connectCmd(ctx, nm.ConnectRequest{SSID: ssid, Password: pw, Device: m.targetDevice(), Hidden: true}), m.spinner.Tick)
 		}
 		ssid := m.connectSSID
 		m.mode = modeList
@@ -64,7 +64,7 @@ func (m Model) updatePassword(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setBusy("connecting to " + ssid)
 		m.setInfo("")
 		ctx := m.beginAction()
-		return m, tea.Batch(m.connectCmd(ctx, ssid, pw, m.targetDevice()), m.spinner.Tick)
+		return m, tea.Batch(m.connectCmd(ctx, nm.ConnectRequest{SSID: ssid, Password: pw, Device: m.targetDevice()}), m.spinner.Tick)
 	case "ctrl+r":
 		if m.pwdInput.EchoMode == textinput.EchoPassword {
 			m.pwdInput.EchoMode = textinput.EchoNormal

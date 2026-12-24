@@ -1,0 +1,134 @@
+package ui
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"nmtui/internal/nm"
+)
+
+// callLog is a Runner that records every nmcli call.
+type callLog struct {
+	mu    sync.Mutex
+	calls []string
+	err   error
+}
+
+func (c *callLog) Run(_ context.Context, _ time.Duration, stdin string, args ...string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, strings.TrimSpace(strings.Join(args, " ")+" <"+strings.TrimSpace(stdin)))
+	return "", c.err
+}
+
+func (c *callLog) has(part string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Contains(strings.Join(c.calls, "\n"), part)
+}
+
+func profile(name, uuid, keyMgmt string) nm.SavedConnection {
+	return nm.SavedConnection{Name: name, SSID: name, UUID: uuid, Type: "802-11-wireless", Autoconnect: "yes", KeyMgmt: keyMgmt, Resolved: true}
+}
+
+func connectedModel(t *testing.T) (Model, *callLog) {
+	t.Helper()
+	log := &callLog{}
+	m := NewModelWithOptions(Options{Client: nm.NewClientWithRunner(log)})
+	t.Cleanup(m.Shutdown)
+	m.busy, m.stateLoaded = "", true
+	m.status = nm.Status{WifiEnabled: true, Connectivity: "full"}
+	m.wifi = nm.WifiState{Device: "wlan0", Devices: []string{"wlan0"}, Active: nm.ActiveConnection{Name: "Home", UUID: "u1"}}
+	m.saved = []nm.SavedConnection{profile("Home", "u1", "wpa-psk"), profile("Cafe", "u2", "wpa-psk"), profile("Work", "u3", "wpa-eap")}
+	m.width, m.height = 100, 30
+	m.setAPs([]nm.AccessPoint{
+		{SSID: "Home", InUse: true, Signal: 90, Security: "WPA2"},
+		{SSID: "Cafe", Signal: 70, Security: "WPA2"},
+		{SSID: "New", Signal: 50, Security: "WPA2"},
+	})
+	m.layout()
+	return m, log
+}
+
+func send(m Model, msg tea.Msg) (Model, tea.Cmd) {
+	next, cmd := m.Update(msg)
+	return next.(Model), cmd
+}
+
+func typeKeys(m Model, keys ...string) (Model, tea.Cmd) {
+	var cmd tea.Cmd
+	for _, k := range keys {
+		msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+		switch k {
+		case "enter":
+			msg = tea.KeyMsg{Type: tea.KeyEnter}
+		case "esc":
+			msg = tea.KeyMsg{Type: tea.KeyEsc}
+		}
+		m, cmd = send(m, msg)
+	}
+	return m, cmd
+}
+
+// action runs a batch and returns the actionMsg it produced.
+func action(t *testing.T, cmd tea.Cmd) actionMsg {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("no command returned")
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("expected a batch")
+	}
+	for _, c := range batch {
+		if msg, ok := c().(actionMsg); ok {
+			return msg
+		}
+	}
+	t.Fatal("no actionMsg produced")
+	return actionMsg{}
+}
+
+func TestOnlyActiveUUIDIsConnected(t *testing.T) {
+	m, _ := connectedModel(t)
+	twin := profile("Home", "u9", "wpa-psk")
+	if m.isSavedActive(twin) {
+		t.Error("another profile for the same SSID must not show as connected")
+	}
+	if !m.isSavedActive(m.saved[0]) {
+		t.Error("the active profile should show as connected")
+	}
+}
+
+func TestOpenTwinIsNotTheSavedNetwork(t *testing.T) {
+	m, log := connectedModel(t)
+	open := nm.AccessPoint{SSID: "Cafe", BSSID: "EE:01", Signal: 99}
+	m.setAPs([]nm.AccessPoint{open, {SSID: "Cafe", BSSID: "AA:01", Signal: 40, Security: "WPA2"}})
+	if m.savedFor(open) != nil {
+		t.Error("an open network must not count as the saved protected one")
+	}
+	next, cmd := m.startConnect(open)
+	defer next.(Model).actionCancel()
+	action(t, cmd)
+	if !log.has("wifi connect Cafe ifname wlan0 bssid EE:01") {
+		t.Errorf("the chosen access point should be pinned, got %q", log.calls)
+	}
+}
+
+func TestOtherAccessPointsAreListed(t *testing.T) {
+	m, _ := connectedModel(t)
+	m.width = 140
+	m.setAPs([]nm.AccessPoint{{SSID: "Mesh", Signal: 80, Security: "WPA2", Chan: "44", Others: []nm.AccessPoint{{SSID: "Mesh", BSSID: "BB:02", Signal: 60, Chan: "6"}}}})
+	m.layout()
+	if v := m.View(); !strings.Contains(v, "2.4G ch 6 (60%)") {
+		t.Errorf("inspector should list the other access point:\n%s", v)
+	}
+	if m, _ = typeKeys(m, "i"); !strings.Contains(m.View(), "BB:02") {
+		t.Error("details should list the other access point's BSSID")
+	}
+}

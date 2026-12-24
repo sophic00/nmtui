@@ -2,6 +2,7 @@ package nm
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 )
@@ -12,6 +13,9 @@ const (
 	savedSSIDWorkers = 8
 	// savedSSIDBatchSize caps UUIDs per `connection show` call to keep argv compact.
 	savedSSIDBatchSize = 50
+
+	savedProps = "connection.uuid,802-11-wireless.ssid,802-11-wireless-security.key-mgmt"
+	pskProp    = "802-11-wireless-security.psk"
 )
 
 func (c *Client) GetStatus(ctx context.Context) (Status, error) {
@@ -43,7 +47,7 @@ func (c *Client) GetWifiState(ctx context.Context, iface string) (WifiState, err
 	}
 
 	out, err = c.run(ctx, defaultTimeout, "-t", "-f",
-		"GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS,IP6.ADDRESS",
+		"GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,GENERAL.METERED,IP4.ADDRESS,IP6.ADDRESS",
 		"device", "show", iface)
 	if err != nil {
 		return WifiState{Devices: devices}, err
@@ -117,9 +121,10 @@ func (c *Client) removeNewProfiles(ctx context.Context, ssid string, before []Sa
 	}
 }
 
-// resolveSavedSSIDs fills in each profile's wireless SSID. Profile names can
-// be renamed independently of the SSID, so the SSID property is the only
-// reliable way to match a saved profile against a scanned access point.
+// resolveSavedSSIDs fills in each profile's wireless SSID and security.
+// Profile names can be renamed independently of the SSID, so the SSID property
+// is the only reliable way to match a saved profile against a scanned access
+// point.
 func (c *Client) resolveSavedSSIDs(ctx context.Context, conns []SavedConnection) {
 	for start := 0; start < len(conns); start += savedSSIDBatchSize {
 		end := start + savedSSIDBatchSize
@@ -128,7 +133,7 @@ func (c *Client) resolveSavedSSIDs(ctx context.Context, conns []SavedConnection)
 		}
 		chunk := conns[start:end]
 		args := make([]string, 0, 5+2*len(chunk))
-		args = append(args, "-t", "-f", "connection.uuid,802-11-wireless.ssid", "connection", "show")
+		args = append(args, "-t", "-f", savedProps, "connection", "show")
 		for _, conn := range chunk {
 			args = append(args, "uuid", conn.UUID)
 		}
@@ -137,12 +142,7 @@ func (c *Client) resolveSavedSSIDs(ctx context.Context, conns []SavedConnection)
 			c.resolveSavedSSIDsIndividual(ctx, chunk)
 			continue
 		}
-		ssids := parseBatchConnectionSSIDs(out)
-		for i := range chunk {
-			if ssid, ok := ssids[chunk[i].UUID]; ok {
-				chunk[i].SSID = ssid
-			}
-		}
+		applyProfileProps(chunk, parseProfileProps(out))
 	}
 }
 
@@ -161,11 +161,11 @@ func (c *Client) resolveSavedSSIDsIndividual(ctx context.Context, conns []SavedC
 			defer func() { <-sem }()
 
 			out, err := c.run(ctx, defaultTimeout,
-				"-t", "-f", "802-11-wireless.ssid", "connection", "show", "uuid", conns[i].UUID)
+				"-t", "-f", savedProps, "connection", "show", "uuid", conns[i].UUID)
 			if err != nil {
 				return
 			}
-			conns[i].SSID = parseConnectionSSID(out)
+			applyProfileProps(conns[i:i+1], parseProfileProps(out))
 		}(i)
 	}
 	wg.Wait()
@@ -180,32 +180,39 @@ func (c *Client) ToggleWifi(ctx context.Context, enable bool) error {
 	return err
 }
 
-func (c *Client) Connect(ctx context.Context, ssid, password, device string) error {
-	return c.connect(ctx, ssid, password, device, false)
+// ConnectRequest describes a network to join without an existing profile.
+type ConnectRequest struct {
+	SSID     string
+	Password string
+	Device   string
+	// BSSID restricts the connection to one access point. Leave it empty
+	// unless the SSID alone is ambiguous (see AmbiguousBSSID).
+	BSSID string
+	// Hidden is set for networks that do not broadcast their SSID.
+	Hidden bool
 }
 
-// ConnectHidden joins a network that does not broadcast its SSID.
-func (c *Client) ConnectHidden(ctx context.Context, ssid, password, device string) error {
-	return c.connect(ctx, ssid, password, device, true)
-}
-
-func (c *Client) connect(ctx context.Context, ssid, password, device string, hidden bool) error {
+// Connect joins a network, creating a profile for it.
+func (c *Client) Connect(ctx context.Context, req ConnectRequest) error {
 	// Snapshot saved profiles before connecting so a failed attempt can
 	// remove only the profile nmcli created, never a pre-existing one.
 	before, beforeErr := c.listProfiles(ctx)
 
 	var args []string
 	stdin := ""
-	if password != "" {
+	if req.Password != "" {
 		args = append(args, "--ask")
-		stdin = password + "\n"
+		stdin = req.Password + "\n"
 	}
-	args = append(args, "--wait", connectWait, "device", "wifi", "connect", ssid)
-	if hidden {
+	args = append(args, "--wait", connectWait, "device", "wifi", "connect", req.SSID)
+	if req.Hidden {
 		args = append(args, "hidden", "yes")
 	}
-	if device != "" {
-		args = append(args, "ifname", device)
+	if req.Device != "" {
+		args = append(args, "ifname", req.Device)
+	}
+	if req.BSSID != "" {
+		args = append(args, "bssid", req.BSSID)
 	}
 
 	_, err := c.runWithStdin(ctx, connectTimeout, stdin, args...)
@@ -214,7 +221,7 @@ func (c *Client) connect(ctx context.Context, ssid, password, device string, hid
 		// deletes any half-created NetworkManager profile.
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
 		defer cancel()
-		c.removeNewProfiles(cleanupCtx, ssid, before)
+		c.removeNewProfiles(cleanupCtx, req.SSID, before)
 	}
 	return err
 }
@@ -243,20 +250,28 @@ func (c *Client) SetAutoconnect(ctx context.Context, uuid string, enabled bool) 
 	return err
 }
 
-// ModifyPassword replaces the stored Wi-Fi password for a profile. nmcli does
-// not prompt for modify values, so the password is passed as an argument; it
-// is briefly visible in the process list.
+// ModifyPassword replaces the stored WPA password for a profile. The password
+// goes through the nmcli editor's stdin so it never shows up in the process
+// list. The editor strips surrounding whitespace, so the rare password that
+// starts or ends with a space is passed as an argument instead.
 func (c *Client) ModifyPassword(ctx context.Context, uuid, password string) error {
-	_, err := c.run(ctx, defaultTimeout, "connection", "modify", "uuid", uuid, "802-11-wireless-security.psk", password)
+	if password == "" {
+		return errors.New("password must not be empty")
+	}
+	if strings.ContainsAny(password, "\r\n") {
+		// A line break would be read as another editor command.
+		return errors.New("password must not contain line breaks")
+	}
+	if strings.TrimSpace(password) != password {
+		_, err := c.run(ctx, defaultTimeout, "connection", "modify", "uuid", uuid, pskProp, password)
+		return err
+	}
+	script := "set " + pskProp + " " + password + "\nsave persistent\nquit\n"
+	_, err := c.runWithStdin(ctx, defaultTimeout, script, "connection", "edit", "uuid", uuid)
 	return err
 }
 
 func (c *Client) Forget(ctx context.Context, id string) error {
 	_, err := c.run(ctx, defaultTimeout, "connection", "delete", id)
 	return err
-}
-
-func IsOpenSecurity(security string) bool {
-	s := strings.TrimSpace(security)
-	return s == "" || s == "--" || s == "open"
 }

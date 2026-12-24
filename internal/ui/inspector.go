@@ -40,7 +40,7 @@ func (m Model) inspectorAPView(width, height int) string {
 	if hidden {
 		name = "(hidden network)"
 	}
-	saved := m.savedFor(ap.SSID)
+	saved := m.savedFor(ap)
 
 	var lines []string
 	if hidden {
@@ -105,6 +105,10 @@ func (m Model) inspectorAPView(width, height int) string {
 		lines = append(lines, renderKV(f[0], f[1], 10, contentW))
 	}
 
+	if len(ap.Others) > 0 {
+		lines = append(lines, renderKV("Also on", otherAPsSummary(ap), 10, contentW))
+	}
+
 	// Saved profile & active session details.
 	var extraLines []string
 	if saved != nil {
@@ -144,7 +148,7 @@ func (m Model) inspectorAPView(width, height int) string {
 		hint = keyHintLine([2]string{"h", "join hidden"})
 	case saved != nil:
 		hint = keyHintLine([2]string{"enter", "connect"}, [2]string{"f", "forget"})
-	case strings.Contains(ap.Security, "802.1X"):
+	case nm.IsEnterprise(ap.Security):
 		hint = warnStyle.Render("802.1X requires saved profile")
 	default:
 		hint = keyHintLine([2]string{"enter", "connect"}, [2]string{"i", "details"})
@@ -253,6 +257,16 @@ func padInspectorBody(lines []string, hint string, contentW, innerH int) string 
 	return strings.Join(out, "\n")
 }
 
+// otherAPsSummary lists where else a network is available, e.g.
+// "2.4G ch 6 (70%), 5G ch 44 (55%)".
+func otherAPsSummary(ap nm.AccessPoint) string {
+	parts := make([]string, 0, len(ap.Others))
+	for _, o := range ap.Others {
+		parts = append(parts, fmt.Sprintf("%s ch %s (%d%%)", freqBand(o.Freq, o.Chan), o.Chan, o.Signal))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func renderKV(label, value string, labelW, maxW int) string {
 	valW := maxW - labelW - 1
 	if valW < 4 {
@@ -284,7 +298,7 @@ func (m Model) detailsView() string {
 	if ap.InUse {
 		badges = append(badges, okStyle.Render("● Connected"))
 	}
-	if saved := m.savedFor(ap.SSID); saved != nil {
+	if saved := m.savedFor(ap); saved != nil {
 		badges = append(badges, warnStyle.Render("★ Saved profile"))
 	}
 	if band := freqBandLong(ap.Freq, ap.Chan); band != "" {
@@ -321,7 +335,7 @@ func (m Model) detailsView() string {
 	if ap.InUse && m.wifi.IP != "" {
 		fields = append(fields, [2]string{"ip", ipOnly(m.wifi.IP)})
 	}
-	if saved := m.savedFor(ap.SSID); saved != nil {
+	if saved := m.savedFor(ap); saved != nil {
 		auto := "no"
 		if saved.Autoconnect == "yes" {
 			auto = "yes"
@@ -333,6 +347,14 @@ func (m Model) detailsView() string {
 			continue
 		}
 		fmt.Fprintf(&body, "%s  %s\n", dimStyle.Render(padCell(f[0], 10, false)), textStyle.Render(truncateCell(f[1], contentW-12)))
+	}
+
+	if len(ap.Others) > 0 {
+		body.WriteString("\n" + sectionTitleStyle.Render("OTHER ACCESS POINTS") + "\n")
+		for _, o := range ap.Others {
+			line := fmt.Sprintf("%3d%%  %-4s  ch %-3s  %s", o.Signal, freqBand(o.Freq, o.Chan), o.Chan, o.BSSID)
+			body.WriteString(textStyle.Render(truncateCell(line, contentW)) + "\n")
+		}
 	}
 
 	body.WriteString("\n" + renderSubtleRule(contentW) + "\n")

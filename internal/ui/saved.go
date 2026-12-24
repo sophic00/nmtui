@@ -156,8 +156,8 @@ func savedDisplayName(c nm.SavedConnection) string {
 }
 
 func (m Model) isSavedActive(c nm.SavedConnection) bool {
-	if c.UUID != "" && m.wifi.Active.UUID != "" && c.UUID == m.wifi.Active.UUID {
-		return true
+	if c.UUID != "" && m.wifi.Active.UUID != "" {
+		return c.UUID == m.wifi.Active.UUID
 	}
 	if m.wifi.Active.Name != "" && (c.Name == m.wifi.Active.Name || (c.SSID != "" && c.SSID == m.wifi.Active.Name)) {
 		return true

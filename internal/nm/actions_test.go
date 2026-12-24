@@ -43,7 +43,7 @@ func TestListSavedResolvesSSID(t *testing.T) {
 				"u3:tun:yes:tailscale0",
 				"",
 			}, "\n"), nil
-		case "-t -f connection.uuid,802-11-wireless.ssid connection show uuid u1 uuid u2":
+		case "-t -f " + savedProps + " connection show uuid u1 uuid u2":
 			return strings.Join([]string{
 				"connection.uuid:u1",
 				"802-11-wireless.ssid:HOME\\:5G",
@@ -79,8 +79,8 @@ func TestListSavedSSIDLookupFallsBackAndKeepsProfile(t *testing.T) {
 		switch joined {
 		case "-t -f UUID,TYPE,AUTOCONNECT,NAME connection show":
 			return "u1:802-11-wireless:yes:cube\nu2:802-11-wireless:no:gone\n", nil
-		case "-t -f 802-11-wireless.ssid connection show uuid u1":
-			return "802-11-wireless.ssid:cube\n", nil
+		case "-t -f " + savedProps + " connection show uuid u1":
+			return "connection.uuid:u1\n802-11-wireless.ssid:cube\n", nil
 		}
 		return "", fmt.Errorf("boom")
 	}}
@@ -114,7 +114,7 @@ func connectCall(t *testing.T, runner *fakeRunner) ([]string, string) {
 
 func TestConnectSendsPasswordOnStdin(t *testing.T) {
 	runner := &fakeRunner{}
-	err := NewClientWithRunner(runner).Connect(context.Background(), "HomeNet", "s3cret", "wlan0")
+	err := NewClientWithRunner(runner).Connect(context.Background(), ConnectRequest{SSID: "HomeNet", Password: "s3cret", Device: "wlan0"})
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestConnectSendsPasswordOnStdin(t *testing.T) {
 
 func TestConnectOpenNetwork(t *testing.T) {
 	runner := &fakeRunner{}
-	if err := NewClientWithRunner(runner).Connect(context.Background(), "Open", "", ""); err != nil {
+	if err := NewClientWithRunner(runner).Connect(context.Background(), ConnectRequest{SSID: "Open"}); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	call, stdin := connectCall(t, runner)
@@ -145,9 +145,9 @@ func TestConnectOpenNetwork(t *testing.T) {
 
 func TestConnectHidden(t *testing.T) {
 	runner := &fakeRunner{}
-	err := NewClientWithRunner(runner).ConnectHidden(context.Background(), "Secret", "s3cret", "wlan0")
+	err := NewClientWithRunner(runner).Connect(context.Background(), ConnectRequest{SSID: "Secret", Password: "s3cret", Device: "wlan0", Hidden: true})
 	if err != nil {
-		t.Fatalf("ConnectHidden: %v", err)
+		t.Fatalf("Connect: %v", err)
 	}
 	call, stdin := connectCall(t, runner)
 	want := []string{"--ask", "--wait", connectWait, "device", "wifi", "connect", "Secret", "hidden", "yes", "ifname", "wlan0"}
@@ -178,7 +178,7 @@ func TestConnectRemovesProfileLeftByFailure(t *testing.T) {
 		return "", fmt.Errorf("unexpected args: %q", args)
 	}}
 
-	err := NewClientWithRunner(runner).Connect(context.Background(), "HomeNet", "wrong", "wlan0")
+	err := NewClientWithRunner(runner).Connect(context.Background(), ConnectRequest{SSID: "HomeNet", Password: "wrong", Device: "wlan0"})
 	if err == nil {
 		t.Fatal("expected connect failure")
 	}
@@ -222,7 +222,7 @@ func TestConnectCanceledStillCleansUpNewProfile(t *testing.T) {
 		return "", fmt.Errorf("unexpected args: %q", args)
 	}}
 
-	err := NewClientWithRunner(runner).Connect(ctx, "HomeNet", "s3cret", "wlan0")
+	err := NewClientWithRunner(runner).Connect(ctx, ConnectRequest{SSID: "HomeNet", Password: "s3cret", Device: "wlan0"})
 	if err != context.Canceled {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -244,7 +244,7 @@ func TestConnectKeepsPreexistingProfile(t *testing.T) {
 		return "", fmt.Errorf("unexpected args: %q", args)
 	}}
 
-	err := NewClientWithRunner(runner).Connect(context.Background(), "HomeNet", "wrong", "wlan0")
+	err := NewClientWithRunner(runner).Connect(context.Background(), ConnectRequest{SSID: "HomeNet", Password: "wrong", Device: "wlan0"})
 	if err == nil {
 		t.Fatal("expected connect failure")
 	}
@@ -260,7 +260,7 @@ func TestGetWifiStateAutoDetectsDevice(t *testing.T) {
 		switch strings.Join(args, " ") {
 		case "-t -f DEVICE,TYPE device status":
 			return "eth0:ethernet\nwlan0:wifi\n", nil
-		case "-t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS,IP6.ADDRESS device show wlan0":
+		case "-t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,GENERAL.METERED,IP4.ADDRESS,IP6.ADDRESS device show wlan0":
 			return strings.Join([]string{
 				"GENERAL.DEVICE:wlan0",
 				"GENERAL.TYPE:wifi",
@@ -345,7 +345,7 @@ func TestSavedProfileActions(t *testing.T) {
 		{"--wait", connectWait, "connection", "up", "uuid", "uuid-1", "ifname", "wlan0"},
 		{"connection", "modify", "uuid", "uuid-1", "connection.autoconnect", "yes"},
 		{"connection", "modify", "uuid", "uuid-1", "connection.autoconnect", "no"},
-		{"connection", "modify", "uuid", "uuid-1", "802-11-wireless-security.psk", "s3cret"},
+		{"connection", "edit", "uuid", "uuid-1"},
 	}
 	if len(runner.calls) != len(want) {
 		t.Fatalf("got %d calls, want %d: %q", len(runner.calls), len(want), runner.calls)

@@ -118,23 +118,13 @@ func (m Model) toggleCmd(ctx context.Context, on bool) tea.Cmd {
 	}
 }
 
-func (m Model) connectCmd(ctx context.Context, ssid, password, device string) tea.Cmd {
+func (m Model) connectCmd(ctx context.Context, req nm.ConnectRequest) tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
-		if err := client.Connect(ctx, ssid, password, device); err != nil {
-			return actionMsg{err: fmt.Errorf("connect to %q failed: %w", ssid, err)}
+		if err := client.Connect(ctx, req); err != nil {
+			return actionMsg{err: fmt.Errorf("connect to %q failed: %w", req.SSID, err)}
 		}
-		return actionMsg{info: "connected to " + ssid, rescan: true, refreshSaved: true}
-	}
-}
-
-func (m Model) connectHiddenCmd(ctx context.Context, ssid, password, device string) tea.Cmd {
-	client := m.client
-	return func() tea.Msg {
-		if err := client.ConnectHidden(ctx, ssid, password, device); err != nil {
-			return actionMsg{err: fmt.Errorf("connect to %q failed: %w", ssid, err)}
-		}
-		return actionMsg{info: "connected to " + ssid, rescan: true, refreshSaved: true}
+		return actionMsg{info: "connected to " + req.SSID, rescan: true, refreshSaved: true}
 	}
 }
 

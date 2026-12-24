@@ -1,12 +1,14 @@
 package nm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +27,12 @@ type Runner interface {
 	Run(ctx context.Context, timeout time.Duration, stdin string, args ...string) (string, error)
 }
 
+// Streamer is implemented by runners that can follow a long-running nmcli
+// command, calling onLine for every line it prints.
+type Streamer interface {
+	Stream(ctx context.Context, onLine func(), args ...string) error
+}
+
 // ExecRunner runs the real nmcli binary with a hard timeout and kills the
 // whole process group when the context is cancelled.
 type ExecRunner struct {
@@ -32,16 +40,13 @@ type ExecRunner struct {
 	Bin string
 }
 
-func (r ExecRunner) Run(ctx context.Context, timeout time.Duration, stdin string, args ...string) (string, error) {
+// command prepares an nmcli invocation whose whole process group is killed
+// when ctx is cancelled.
+func (r ExecRunner) command(ctx context.Context, args ...string) *exec.Cmd {
 	bin := r.Bin
 	if bin == "" {
 		bin = "nmcli"
 	}
-
-	parentCtx := ctx
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LC_MESSAGES=C")
 	// Run nmcli in its own process group so cancellation also kills any
@@ -60,6 +65,38 @@ func (r ExecRunner) Run(ctx context.Context, timeout time.Duration, stdin string
 		return nil
 	}
 	cmd.WaitDelay = 2 * time.Second
+	return cmd
+}
+
+// Stream runs nmcli until it exits or ctx is cancelled.
+func (r ExecRunner) Stream(ctx context.Context, onLine func(), args ...string) error {
+	// Pdeathsig fires when the parent *thread* exits, so stay on one thread
+	// for the lifetime of the child. It guarantees nmcli never outlives us.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	cmd := r.command(ctx, args...)
+	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(stdout)
+	for sc.Scan() {
+		onLine()
+	}
+	return cmd.Wait()
+}
+
+func (r ExecRunner) Run(ctx context.Context, timeout time.Duration, stdin string, args ...string) (string, error) {
+	parentCtx := ctx
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := r.command(ctx, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -87,6 +124,10 @@ func (r ExecRunner) Run(ctx context.Context, timeout time.Duration, stdin string
 			msg = strings.TrimSpace(msg[idx:])
 		}
 		return "", fmt.Errorf("%s", msg)
+	}
+	// The interactive editor reports failures on stderr but still exits 0.
+	if idx := strings.Index(stderr.String(), "Error:"); idx != -1 {
+		return "", errors.New(strings.TrimSpace(stderr.String()[idx:]))
 	}
 	return stdout.String(), nil
 }
@@ -118,4 +159,14 @@ func (c *Client) run(ctx context.Context, timeout time.Duration, args ...string)
 
 func (c *Client) runWithStdin(ctx context.Context, timeout time.Duration, stdin string, args ...string) (string, error) {
 	return c.runnerOrDefault().Run(ctx, timeout, stdin, args...)
+}
+
+// Watch calls onEvent whenever NetworkManager reports a change, until ctx is
+// cancelled. It returns errors.ErrUnsupported when the Runner cannot stream.
+func (c *Client) Watch(ctx context.Context, onEvent func()) error {
+	s, ok := c.runnerOrDefault().(Streamer)
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	return s.Stream(ctx, onEvent, "monitor")
 }
