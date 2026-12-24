@@ -120,6 +120,16 @@ func TestOpenTwinIsNotTheSavedNetwork(t *testing.T) {
 	}
 }
 
+func TestSignalGradesAgree(t *testing.T) {
+	for sig := 0; sig <= 100; sig++ {
+		filled := len([]rune(strings.TrimSpace(signalBars(sig))))
+		want := map[string]int{"None": 0, "Weak": 1, "Fair": 2, "Good": 3, "Excellent": 4}[signalQuality(sig)]
+		if filled != want {
+			t.Fatalf("signal %d: %d bars but labelled %s", sig, filled, signalQuality(sig))
+		}
+	}
+}
+
 func TestOtherAccessPointsAreListed(t *testing.T) {
 	m, _ := connectedModel(t)
 	m.width = 140

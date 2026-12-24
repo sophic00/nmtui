@@ -13,7 +13,7 @@ import (
 
 // Adaptive color palette tuned for both dark and light terminal themes.
 var (
-	colorAccent  = lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
+	colorAccent  = lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#38BDF8"}
 	colorSuccess = lipgloss.AdaptiveColor{Light: "#15803D", Dark: "#4ADE80"}
 	colorWarn    = lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#FBBF24"}
 	colorDanger  = lipgloss.AdaptiveColor{Light: "#B91C1C", Dark: "#F87171"}
@@ -21,14 +21,14 @@ var (
 
 	colorText   = lipgloss.AdaptiveColor{Light: "#0F172A", Dark: "#F1F5F9"}
 	colorSubtle = lipgloss.AdaptiveColor{Light: "#475569", Dark: "#94A3B8"}
-	colorMuted  = lipgloss.AdaptiveColor{Light: "#64748B", Dark: "#64748B"}
+	colorMuted  = lipgloss.AdaptiveColor{Light: "#64748B", Dark: "#7587A0"}
 
 	colorBorder      = lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#334155"}
-	colorBorderFocus = lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
+	colorBorderFocus = lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#38BDF8"}
 	colorRule        = lipgloss.AdaptiveColor{Light: "#E2E8F0", Dark: "#1E293B"}
 
 	colorSelectBg  = lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#1E293B"}
-	colorBrandBg   = lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"}
+	colorBrandBg   = lipgloss.AdaptiveColor{Light: "#0369A1", Dark: "#38BDF8"}
 	colorBrandFg   = lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#0B1120"}
 	colorChipBg    = lipgloss.AdaptiveColor{Light: "#F1F5F9", Dark: "#1E293B"}
 	colorTabActive = lipgloss.AdaptiveColor{Light: "#E0F2FE", Dark: "#172554"}
@@ -92,50 +92,34 @@ var (
 	rowSelectedBg = lipgloss.NewStyle().Background(colorSelectBg)
 )
 
-// signalBars returns a 4-cell ascending bar meter for signal strength (0-100).
-func signalBars(signal int) string {
+// signalLevel grades a 0-100 signal from 0 (none) to 4 (excellent). Bars,
+// colors and labels all derive from it so they never disagree.
+func signalLevel(signal int) int {
 	switch {
 	case signal >= 80:
-		return "▂▄▆█"
-	case signal >= 55:
-		return "▂▄▆ "
-	case signal >= 30:
-		return "▂▄  "
+		return 4
+	case signal >= 60:
+		return 3
+	case signal >= 40:
+		return 2
 	case signal > 0:
-		return "▂   "
+		return 1
 	default:
-		return ""
+		return 0
 	}
+}
+
+// signalBars returns a 4-cell ascending bar meter for signal strength (0-100).
+func signalBars(signal int) string {
+	return [...]string{"", "▂   ", "▂▄  ", "▂▄▆ ", "▂▄▆█"}[signalLevel(signal)]
 }
 
 func signalStyle(signal int) lipgloss.Style {
-	switch {
-	case signal >= 75:
-		return okStyle
-	case signal >= 50:
-		return accentStyle
-	case signal >= 30:
-		return warnStyle
-	case signal > 0:
-		return errStyle
-	default:
-		return dimStyle
-	}
+	return [...]lipgloss.Style{dimStyle, errStyle, warnStyle, accentStyle, okStyle}[signalLevel(signal)]
 }
 
 func signalQuality(signal int) string {
-	switch {
-	case signal >= 80:
-		return "Excellent"
-	case signal >= 60:
-		return "Good"
-	case signal >= 40:
-		return "Fair"
-	case signal > 0:
-		return "Weak"
-	default:
-		return "None"
-	}
+	return [...]string{"None", "Weak", "Fair", "Good", "Excellent"}[signalLevel(signal)]
 }
 
 // signalGauge renders a horizontal bar meter for the inspector and details views.

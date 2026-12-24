@@ -389,6 +389,15 @@ func (t scrollTable) renderRow(row tableRow, selected bool, totalWidth int, scro
 	return b.String()
 }
 
+// onSelectedRow adapts a style to the highlight background. Muted text would be
+// too faint there, so it moves up one step.
+func onSelectedRow(st lipgloss.Style) lipgloss.Style {
+	if st.GetForeground() == colorMuted {
+		st = st.Foreground(colorSubtle)
+	}
+	return st.Background(colorSelectBg)
+}
+
 func renderTableCell(cell tableCell, width int, rightAlign, selected bool) string {
 	if width <= 0 {
 		return ""
@@ -397,7 +406,7 @@ func renderTableCell(cell tableCell, width int, rightAlign, selected bool) strin
 		padded := padCell(cell.Plain, width, rightAlign)
 		st := cell.Style
 		if selected {
-			st = st.Background(colorSelectBg)
+			st = onSelectedRow(st)
 		}
 		return st.Render(padded)
 	}
@@ -429,7 +438,7 @@ func renderTableCell(cell tableCell, width int, rightAlign, selected bool) strin
 	for _, sp := range spans {
 		st := sp.Style
 		if selected {
-			st = st.Background(colorSelectBg)
+			st = onSelectedRow(st)
 		}
 		b.WriteString(st.Render(sp.Text))
 	}
