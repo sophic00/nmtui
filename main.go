@@ -34,6 +34,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return runStatus(args[1:], nm.NewClient(), stdout, stderr)
 		case "list":
 			return runList(args[1:], nm.NewClient(), stdout, stderr)
+		case "connect":
+			return runConnect(args[1:], nm.NewClient(), os.Stdin, stdout, stderr)
 		case "speedtest":
 			return runSpeedtest(args[1:], stdout, stderr)
 		case "help":
@@ -67,6 +69,8 @@ Usage:
   nmt status [--json] [-i|--interface N]        print Wi-Fi status
   nmt list [--json] [--rescan] [-i|--interface N]
                                                 list nearby networks
+  nmt connect [--hidden] [--password-stdin] [-i|--interface N] <ssid>
+                                                join a network
   nmt speedtest [--json] [--quick] [--server U] [--duration D] [--streams N]
                                                 measure speed (a full run can
                                                 use up to 1.6 GB of data)
