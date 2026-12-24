@@ -175,10 +175,11 @@ func (m Model) savedTabText() string {
 
 // helpLines returns the help bar for the current mode.
 func (m Model) helpLines() []string {
-	if m.mode == modeSaved {
-		return savedHelpLines(m.width)
+	maxLines := 2
+	if m.height > 0 && m.height < 18 {
+		maxLines = 1
 	}
-	return helpLines(m.width)
+	return footerLines(m.footerBindings(), m.width, maxLines)
 }
 
 // statusMessage returns the current status banner wrapped to the terminal

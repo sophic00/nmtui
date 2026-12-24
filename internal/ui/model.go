@@ -346,7 +346,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.status.WifiEnabled {
 				m.setAPs(nil)
 			}
-			m.rebuildSavedTable()
+			// The key bar depends on the state, so its height may change too.
+			m.layout()
 		}
 		return m, nil
 

@@ -192,26 +192,11 @@ func TestStartConnectEnterprise(t *testing.T) {
 	}
 }
 
-func TestLayoutAndHelpView(t *testing.T) {
+func TestLayoutSSIDColumn(t *testing.T) {
 	m := NewModel()
 	m.width = 100
 	m.height = 30
 	m.layout()
-
-	// Wide screen helpView
-	wideHelp := helpView(100)
-	if !strings.Contains(wideHelp, "rescan") {
-		t.Errorf("expected full description on wide screen, got %q", wideHelp)
-	}
-
-	// Narrow screen helpView keeps full descriptions (wrapped, not cut).
-	narrowHelp := helpView(60)
-	if !strings.Contains(narrowHelp, "connect") {
-		t.Errorf("expected full 'connect' description on narrow screen, got %q", narrowHelp)
-	}
-	if strings.Contains(narrowHelp, "conn ") || strings.Contains(narrowHelp, " conn\n") {
-		t.Errorf("expected no abbreviated 'conn' label, got %q", narrowHelp)
-	}
 
 	// Dynamic column width test
 	cols := m.table.Columns()
@@ -476,52 +461,49 @@ func TestSpeedBarWidthScales(t *testing.T) {
 	}
 }
 
-func TestHelpViewFitsWidth(t *testing.T) {
-	// The help bar must wrap instead of overflowing: bubbletea truncates
-	// lines wider than the terminal, which used to cut off the last keys.
-	for _, width := range []int{40, 50, 60, 68, 72, 80, 100, 140} {
-		lines := helpLines(width)
-		if len(lines) == 0 {
-			t.Fatalf("width %d: no help lines", width)
+func TestFooterFitsAndShowsRelevantKeys(t *testing.T) {
+	m := NewModel()
+	m.stateLoaded = true
+	m.status.WifiEnabled = true
+	m.wifi = nm.WifiState{Device: "wlan0", Devices: []string{"wlan0"}, Active: nm.ActiveConnection{Name: "HomeNet"}}
+	m.saved = []nm.SavedConnection{{Name: "HomeNet", UUID: "u1"}}
+
+	footer := func(w int) string {
+		m.width, m.height = w, 24
+		lines := m.helpLines()
+		if len(lines) > 2 {
+			t.Errorf("width %d: footer uses %d lines, want at most 2", w, len(lines))
 		}
-		for i, line := range lines {
-			if w := lipgloss.Width(line); w > width {
-				t.Errorf("width %d: help line %d is %d cells wide: %q", width, i, w, line)
+		for _, l := range lines {
+			if lw := lipgloss.Width(l); lw > w {
+				t.Errorf("width %d: footer line is %d cells wide: %q", w, lw, l)
 			}
 		}
+		return strings.Join(lines, "\n")
 	}
-	// Wide terminals keep the full one-line bar with full descriptions.
-	wide := helpLines(320)
-	if len(wide) != 1 {
-		t.Errorf("width 320: expected 1 help line, got %d: %q", len(wide), wide)
-	}
-	if !strings.Contains(wide[0], "speedtest") {
-		t.Errorf("width 320: expected full descriptions, got %q", wide[0])
-	}
-	// Full words are never abbreviated, even on narrow terminals where
-	// the bar wraps instead.
-	for _, width := range []int{50, 68, 79} {
-		joined := ""
-		for _, line := range helpLines(width) {
-			joined += line + "\n"
-		}
-		for _, desc := range []string{"connect", "rescan", "disconnect", "forget saved", "speedtest"} {
-			if !strings.Contains(joined, desc) {
-				t.Errorf("width %d: full description %q missing from wrapped help", width, desc)
+	for _, w := range []int{40, 60, 80, 100, 140} {
+		got := footer(w)
+		for _, want := range []string{"connect", "help", "quit"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("width %d: footer missing %q: %q", w, want, got)
 			}
 		}
+		if strings.Contains(got, "switch device") {
+			t.Errorf("width %d: footer offers device switching with one device", w)
+		}
 	}
-	// All bindings survive the wrap at every width.
-	for _, width := range []int{40, 50, 68, 80} {
-		joined := ""
-		for _, line := range helpLines(width) {
-			joined += line
-		}
-		for _, keyName := range []string{"enter", "r", "t", "d", "f", "/", "s", "q"} {
-			if !strings.Contains(joined, keyName) {
-				t.Errorf("width %d: key %q missing from wrapped help", width, keyName)
-			}
-		}
+
+	m.wifi.Devices = []string{"wlan0", "wlan1"}
+	if got := footer(200); !strings.Contains(got, "switch device") {
+		t.Errorf("footer should offer device switching with two devices: %q", got)
+	}
+	m.wifi.Active.Name = ""
+	if got := footer(200); strings.Contains(got, "disconnect") || strings.Contains(got, "speedtest") {
+		t.Errorf("footer offers connection actions while disconnected: %q", got)
+	}
+	m.status.WifiEnabled = false
+	if got := footer(200); strings.Contains(got, "enter") || !strings.Contains(got, "wifi on/off") {
+		t.Errorf("footer with Wi-Fi off should offer turning it on, not connecting: %q", got)
 	}
 }
 
