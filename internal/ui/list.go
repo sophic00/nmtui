@@ -261,9 +261,7 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setWarn("Wi-Fi is disabled — press t to enable")
 			return m, nil
 		}
-		m.mode = modeHiddenSSID
-		m.hiddenInput.Reset()
-		return m, m.hiddenInput.Focus()
+		return m, m.openHiddenPrompt()
 
 	case key.Matches(msg, keys.Device):
 		devices := m.wifi.Devices
@@ -311,8 +309,7 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) startConnect(ap nm.AccessPoint) (tea.Model, tea.Cmd) {
 	if ap.SSID == "" {
-		m.setWarn("cannot connect: hidden network")
-		return m, nil
+		return m, m.openHiddenPrompt()
 	}
 	if ap.InUse {
 		m.setWarn("already connected to " + ap.SSID)
@@ -326,15 +323,16 @@ func (m Model) startConnect(ap nm.AccessPoint) (tea.Model, tea.Cmd) {
 		m.setInfo("")
 		ctx := m.beginAction()
 		if saved != nil {
-			return m, tea.Batch(m.activateSavedCmd(ctx, saved.UUID, savedDisplayName(*saved), dev), m.spinner.Tick)
+			return m, tea.Batch(m.activateSavedCmd(ctx, *saved, "", dev), m.spinner.Tick)
 		}
 		req := nm.ConnectRequest{SSID: ap.SSID, Device: dev, BSSID: bssid}
-		return m, tea.Batch(m.connectCmd(ctx, req), m.spinner.Tick)
+		return m, tea.Batch(m.connectCmd(ctx, req, pwdRetry{ssid: ap.SSID, security: ap.Security, bssid: bssid}), m.spinner.Tick)
 	}
 	if nm.IsEnterprise(ap.Security) {
 		m.setWarn("802.1X enterprise network requires a pre-configured profile")
 		return m, nil
 	}
+	m.connectSec, m.connectBSSID = ap.Security, bssid
 	cmd := m.openPasswordPrompt(pwdConnect, ap.SSID, nm.SavedConnection{})
 	return m, cmd
 }

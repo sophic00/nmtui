@@ -39,6 +39,17 @@ type actionMsg struct {
 	err          error
 	rescan       bool
 	refreshSaved bool
+	// retry describes the password prompt to reopen if the password was bad.
+	retry *pwdRetry
+}
+
+// pwdRetry holds what is needed to ask for a password again.
+type pwdRetry struct {
+	purpose  pwdPurpose
+	ssid     string
+	security string
+	bssid    string
+	conn     nm.SavedConnection
 }
 
 func (m Model) pollCmd() tea.Cmd {
@@ -118,11 +129,11 @@ func (m Model) toggleCmd(ctx context.Context, on bool) tea.Cmd {
 	}
 }
 
-func (m Model) connectCmd(ctx context.Context, req nm.ConnectRequest) tea.Cmd {
+func (m Model) connectCmd(ctx context.Context, req nm.ConnectRequest, retry pwdRetry) tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
 		if err := client.Connect(ctx, req); err != nil {
-			return actionMsg{err: fmt.Errorf("connect to %q failed: %w", req.SSID, err)}
+			return actionMsg{err: fmt.Errorf("connect to %q failed: %w", req.SSID, err), retry: &retry}
 		}
 		return actionMsg{info: "connected to " + req.SSID, rescan: true, refreshSaved: true}
 	}
@@ -148,11 +159,22 @@ func (m Model) forgetCmd(ctx context.Context, id, name string) tea.Cmd {
 	}
 }
 
-func (m Model) activateSavedCmd(ctx context.Context, uuid, name, device string) tea.Cmd {
-	client := m.client
+// activateSavedCmd connects with a saved profile. A non-empty password
+// replaces the stored one first.
+func (m Model) activateSavedCmd(ctx context.Context, conn nm.SavedConnection, password, device string) tea.Cmd {
+	client, name := m.client, savedDisplayName(conn)
+	var retry *pwdRetry
+	if conn.CanEditPassword() {
+		retry = &pwdRetry{purpose: pwdRetrySaved, security: conn.KeyMgmt, conn: conn}
+	}
 	return func() tea.Msg {
-		if err := client.ActivateConnection(ctx, uuid, device); err != nil {
-			return actionMsg{err: fmt.Errorf("connect to %q failed: %w", name, err)}
+		if password != "" {
+			if err := client.ModifyPassword(ctx, conn.UUID, password); err != nil {
+				return actionMsg{err: fmt.Errorf("update password for %q failed: %w", name, err), retry: retry}
+			}
+		}
+		if err := client.ActivateConnection(ctx, conn.UUID, device); err != nil {
+			return actionMsg{err: fmt.Errorf("connect to %q failed: %w", name, err), retry: retry}
 		}
 		return actionMsg{info: "connected to " + name, rescan: true, refreshSaved: true}
 	}

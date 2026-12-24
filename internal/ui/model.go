@@ -34,6 +34,8 @@ const (
 	pwdConnect pwdPurpose = iota
 	pwdEditPassword
 	pwdHidden
+	// pwdRetrySaved replaces a rejected saved password, then connects.
+	pwdRetrySaved
 )
 
 type sortMode int
@@ -106,6 +108,10 @@ type Model struct {
 	modalScroll   int
 	filtering     bool
 	connectSSID   string
+	connectSec    string
+	connectBSSID  string
+	pwdReturn     mode
+	pwdNote       string
 	editConn      nm.SavedConnection
 	detailAP      nm.AccessPoint
 	sort          sortMode
@@ -404,6 +410,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if errors.Is(msg.err, context.Canceled) {
 				m.setInfo("cancelled")
 				return m, nil
+			}
+			if r := msg.retry; r != nil && nm.IsAuthFailure(msg.err) && !m.filtering &&
+				(m.mode == modeList || m.mode == modeSaved) {
+				m.connectSec, m.connectBSSID = r.security, r.bssid
+				focus := m.openPasswordPrompt(r.purpose, r.ssid, r.conn)
+				m.pwdNote = "The password was not accepted. Try again."
+				return m, tea.Batch(focus, m.refreshCmd(false, true))
 			}
 			m.setErr(msg.err)
 		} else {

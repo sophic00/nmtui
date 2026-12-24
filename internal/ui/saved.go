@@ -95,11 +95,14 @@ func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setWarn("no saved network selected")
 			return m, nil
 		}
-		name := savedDisplayName(*conn)
-		m.setBusy("connecting to " + name)
+		if m.stateLoaded && !m.status.WifiEnabled {
+			m.setWarn("Wi-Fi is disabled — enable it from the Nearby tab with t")
+			return m, nil
+		}
+		m.setBusy("connecting to " + savedDisplayName(*conn))
 		m.setInfo("")
 		ctx := m.beginAction()
-		return m, tea.Batch(m.activateSavedCmd(ctx, conn.UUID, name, m.ifaceOverride), m.spinner.Tick)
+		return m, tea.Batch(m.activateSavedCmd(ctx, *conn, "", m.ifaceOverride), m.spinner.Tick)
 
 	case key.Matches(msg, keys.SavedAutoconnect):
 		conn := m.selectedSaved()
@@ -118,6 +121,10 @@ func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		conn := m.selectedSaved()
 		if conn == nil {
 			m.setWarn("no saved network selected")
+			return m, nil
+		}
+		if !conn.CanEditPassword() {
+			m.setWarn("this profile has no Wi-Fi password to change")
 			return m, nil
 		}
 		cmd := m.openPasswordPrompt(pwdEditPassword, "", *conn)

@@ -11,60 +11,40 @@ import (
 )
 
 func (m *Model) openPasswordPrompt(purpose pwdPurpose, ssid string, editConn nm.SavedConnection) tea.Cmd {
+	m.pwdReturn = modeList
+	if m.mode == modeSaved {
+		m.pwdReturn = modeSaved
+	}
 	m.mode = modePassword
 	m.pwdPurpose = purpose
 	m.connectSSID = ssid
 	m.editConn = editConn
+	m.resetPasswordInput()
+	return m.pwdInput.Focus()
+}
+
+func (m *Model) resetPasswordInput() {
+	m.pwdNote = ""
 	m.pwdInput.EchoMode = textinput.EchoPassword
 	m.pwdInput.Reset()
-	return m.pwdInput.Focus()
+}
+
+func (m *Model) openHiddenPrompt() tea.Cmd {
+	m.mode = modeHiddenSSID
+	m.hiddenInput.Reset()
+	return m.hiddenInput.Focus()
 }
 
 func (m Model) updatePassword(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
-		if m.pwdPurpose == pwdEditPassword {
-			m.mode = modeSaved
-		} else {
-			m.mode = modeList
-		}
+		m.mode = m.pwdReturn
 		m.pwdPurpose = pwdConnect
-		m.pwdInput.EchoMode = textinput.EchoPassword
-		m.pwdInput.Reset()
+		m.resetPasswordInput()
+		m.layout()
 		return m, nil
 	case "enter":
-		pw := m.pwdInput.Value()
-		if m.pwdPurpose == pwdEditPassword {
-			conn := m.editConn
-			name := savedDisplayName(conn)
-			m.mode = modeSaved
-			m.pwdPurpose = pwdConnect
-			m.pwdInput.EchoMode = textinput.EchoPassword
-			m.pwdInput.Reset()
-			m.setBusy("updating password for " + name)
-			m.setInfo("")
-			ctx := m.beginAction()
-			return m, tea.Batch(m.modifyPasswordCmd(ctx, conn.UUID, name, pw), m.spinner.Tick)
-		}
-		if m.pwdPurpose == pwdHidden {
-			ssid := m.connectSSID
-			m.mode = modeList
-			m.pwdPurpose = pwdConnect
-			m.pwdInput.EchoMode = textinput.EchoPassword
-			m.pwdInput.Reset()
-			m.setBusy("connecting to " + ssid)
-			m.setInfo("")
-			ctx := m.beginAction()
-			return m, tea.Batch(m.connectCmd(ctx, nm.ConnectRequest{SSID: ssid, Password: pw, Device: m.targetDevice(), Hidden: true}), m.spinner.Tick)
-		}
-		ssid := m.connectSSID
-		m.mode = modeList
-		m.pwdInput.EchoMode = textinput.EchoPassword
-		m.pwdInput.Reset()
-		m.setBusy("connecting to " + ssid)
-		m.setInfo("")
-		ctx := m.beginAction()
-		return m, tea.Batch(m.connectCmd(ctx, nm.ConnectRequest{SSID: ssid, Password: pw, Device: m.targetDevice()}), m.spinner.Tick)
+		return m.submitPassword()
 	case "ctrl+r":
 		if m.pwdInput.EchoMode == textinput.EchoPassword {
 			m.pwdInput.EchoMode = textinput.EchoNormal
@@ -73,9 +53,51 @@ func (m Model) updatePassword(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	m.pwdNote = ""
 	var cmd tea.Cmd
 	m.pwdInput, cmd = m.pwdInput.Update(msg)
 	return m, cmd
+}
+
+func (m Model) submitPassword() (tea.Model, tea.Cmd) {
+	pw, purpose, conn := m.pwdInput.Value(), m.pwdPurpose, m.editConn
+
+	security := m.connectSec
+	if purpose == pwdEditPassword || purpose == pwdRetrySaved {
+		security = conn.KeyMgmt
+	}
+	// A hidden network's security is unknown, and it may be open.
+	if purpose != pwdHidden {
+		if err := nm.ValidatePassword(security, pw); err != nil {
+			m.pwdNote = err.Error()
+			return m, nil
+		}
+	}
+
+	m.mode = m.pwdReturn
+	m.pwdPurpose = pwdConnect
+	m.resetPasswordInput()
+	m.setInfo("")
+
+	var cmd tea.Cmd
+	switch purpose {
+	case pwdEditPassword:
+		name := savedDisplayName(conn)
+		m.setBusy("updating password for " + name)
+		cmd = m.modifyPasswordCmd(m.beginAction(), conn.UUID, name, pw)
+	case pwdRetrySaved:
+		m.setBusy("connecting to " + savedDisplayName(conn))
+		cmd = m.activateSavedCmd(m.beginAction(), conn, pw, m.ifaceOverride)
+	default:
+		m.setBusy("connecting to " + m.connectSSID)
+		req := nm.ConnectRequest{SSID: m.connectSSID, Password: pw, Device: m.targetDevice(), Hidden: purpose == pwdHidden}
+		if !req.Hidden {
+			req.BSSID = m.connectBSSID
+		}
+		retry := pwdRetry{purpose: purpose, ssid: m.connectSSID, security: security, bssid: req.BSSID}
+		cmd = m.connectCmd(m.beginAction(), req, retry)
+	}
+	return m, tea.Batch(cmd, m.spinner.Tick)
 }
 
 func (m Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -240,6 +262,8 @@ func (m Model) passwordModalView() string {
 		panelTitle = "Update Password"
 		targetLabel = nm.SanitizeSSID(savedDisplayName(m.editConn))
 		action = "save"
+	case pwdRetrySaved:
+		targetLabel = nm.SanitizeSSID(savedDisplayName(m.editConn))
 	case pwdHidden:
 		panelTitle = "Hidden Network · 2/2"
 		targetLabel = nm.SanitizeSSID(m.connectSSID)
@@ -256,6 +280,9 @@ func (m Model) passwordModalView() string {
 	body.WriteString(dimStyle.Render("Network  ") + boldStyle.Render(truncateCell(targetLabel, modalW-18)) + "\n")
 	body.WriteString(dimStyle.Render("Echo     ") + visTag + "\n\n")
 	body.WriteString(inp.View() + "\n")
+	if m.pwdNote != "" {
+		body.WriteString(warnStyle.Render("! "+m.pwdNote) + "\n")
+	}
 	if m.pwdPurpose == pwdHidden {
 		body.WriteString("\n" + dimStyle.Render("Leave empty to connect to an open network."))
 	}

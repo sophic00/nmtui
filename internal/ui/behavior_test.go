@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -103,6 +104,76 @@ func TestOnlyActiveUUIDIsConnected(t *testing.T) {
 	}
 	if !m.isSavedActive(m.saved[0]) {
 		t.Error("the active profile should show as connected")
+	}
+}
+
+func TestInvalidPasswordsStayInPrompt(t *testing.T) {
+	m, log := connectedModel(t)
+	m.table.SetCursor(2)
+	m, _ = typeKeys(m, "enter", "a", "b", "c", "enter")
+	if m.mode != modePassword || !strings.Contains(m.View(), "8 to 63") {
+		t.Errorf("a 3-character WPA password should be rejected in place (mode=%v)", m.mode)
+	}
+
+	m, _ = connectedModel(t)
+	m, _ = typeKeys(m, "F", "e", "enter")
+	if m.mode != modePassword || m.busy != "" {
+		t.Errorf("an empty password must not be saved (mode=%v busy=%q)", m.mode, m.busy)
+	}
+	if len(log.calls) != 0 {
+		t.Errorf("no nmcli call expected, got %q", log.calls)
+	}
+
+	// Enterprise and open profiles have no password to edit.
+	m, _ = typeKeys(m, "esc")
+	m.savedTable.SetCursor(2)
+	if m, _ = typeKeys(m, "e"); m.mode != modeSaved || m.warnMsg == "" {
+		t.Errorf("editing an 802.1X profile's password should be refused (mode=%v)", m.mode)
+	}
+}
+
+func TestRejectedPasswordReopensPrompt(t *testing.T) {
+	m, log := connectedModel(t)
+	log.err = errors.New("Error: Connection activation failed: (7) Secrets were required, but not provided.")
+
+	// New network: asks again for the same network.
+	m.table.SetCursor(2)
+	m, cmd := typeKeys(m, "enter", "wrongpass", "enter")
+	m, _ = send(m, action(t, cmd))
+	if m.mode != modePassword || m.pwdPurpose != pwdConnect || m.connectSSID != "New" || m.pwdNote == "" {
+		t.Fatalf("rejected password should reopen the prompt: mode=%v purpose=%v ssid=%q note=%q", m.mode, m.pwdPurpose, m.connectSSID, m.pwdNote)
+	}
+
+	// Saved network: the new password replaces the stored one, then connects.
+	m, _ = typeKeys(m, "esc")
+	m.table.SetCursor(1)
+	m, cmd = typeKeys(m, "enter")
+	m, _ = send(m, action(t, cmd))
+	if m.mode != modePassword || m.pwdPurpose != pwdRetrySaved || m.editConn.UUID != "u2" {
+		t.Fatalf("stale saved password should prompt: mode=%v purpose=%v conn=%q", m.mode, m.pwdPurpose, m.editConn.UUID)
+	}
+	log.err = nil
+	m, cmd = typeKeys(m, "rightpass", "enter")
+	if msg := action(t, cmd); msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	if !log.has("connection edit uuid u2") || !log.has("connection up uuid u2") {
+		t.Errorf("expected password update then activation, got %q", log.calls)
+	}
+
+	// Other failures just show the error.
+	m.busy = ""
+	m, _ = send(m, actionMsg{err: errors.New("Error: Timeout expired"), retry: &pwdRetry{ssid: "New"}})
+	if m.mode == modePassword || m.errMsg == "" {
+		t.Errorf("a timeout must not ask for a password (mode=%v err=%q)", m.mode, m.errMsg)
+	}
+}
+
+func TestEnterOnHiddenNetworkOpensPrompt(t *testing.T) {
+	m, _ := connectedModel(t)
+	m.setAPs([]nm.AccessPoint{{BSSID: "AA", Signal: 40, Security: "WPA2"}})
+	if m, _ = typeKeys(m, "enter"); m.mode != modeHiddenSSID {
+		t.Errorf("mode = %v, want the hidden network prompt", m.mode)
 	}
 }
 
