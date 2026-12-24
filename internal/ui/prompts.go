@@ -116,7 +116,45 @@ func (m Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// scrollModal moves the help/details window, staying within its content.
+func (m *Model) scrollModal(delta int) {
+	content := m.helpContent
+	if m.mode == modeDetails {
+		content = m.detailsContent
+	}
+	limit := 0
+	if avail := m.modalLines(); avail > 0 {
+		limit = max(0, strings.Count(content(), "\n")+1-avail)
+	}
+	m.modalScroll = min(max(m.modalScroll+delta, 0), limit)
+}
+
+// handleModalScroll applies a scroll key and reports whether it was one.
+func (m *Model) handleModalScroll(key string) bool {
+	page := max(1, m.modalLines()-1)
+	switch key {
+	case "up", "k":
+		m.scrollModal(-1)
+	case "down", "j":
+		m.scrollModal(1)
+	case "pgup", "ctrl+u":
+		m.scrollModal(-page)
+	case "pgdown", "ctrl+d", " ":
+		m.scrollModal(page)
+	case "home", "g":
+		m.scrollModal(-1 << 20)
+	case "end", "G":
+		m.scrollModal(1 << 20)
+	default:
+		return false
+	}
+	return true
+}
+
 func (m Model) updateDetails(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.handleModalScroll(msg.String()) {
+		return m, nil
+	}
 	switch msg.String() {
 	case "esc", "i":
 		m.mode = modeList
@@ -129,6 +167,9 @@ func (m Model) updateDetails(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.handleModalScroll(msg.String()) {
+		return m, nil
+	}
 	switch msg.String() {
 	case "esc", "?":
 		ret := m.helpReturn
@@ -215,10 +256,8 @@ func (m Model) passwordModalView() string {
 	if m.pwdPurpose == pwdHidden {
 		body.WriteString("\n" + dimStyle.Render("Leave empty to connect to an open network."))
 	}
-	body.WriteString("\n" + renderSubtleRule(modalW-6) + "\n")
-	body.WriteString(keyHintLine([2]string{"ctrl+r", reveal}, [2]string{"enter", action}, [2]string{"esc", "cancel"}))
-
-	return renderModal(panelTitle, body.String(), modalW, colorBorderFocus)
+	return m.modal(panelTitle, body.String(), modalW, colorBorderFocus,
+		[2]string{"ctrl+r", reveal}, [2]string{"enter", action}, [2]string{"esc", "cancel"})
 }
 
 func (m Model) hiddenModalView() string {
@@ -232,11 +271,9 @@ func (m Model) hiddenModalView() string {
 
 	var body strings.Builder
 	body.WriteString(subtleStyle.Render("Enter the SSID of the hidden network to join.") + "\n\n")
-	body.WriteString(inp.View() + "\n\n")
-	body.WriteString(renderSubtleRule(modalW-6) + "\n")
-	body.WriteString(keyHintLine([2]string{"enter", "continue"}, [2]string{"esc", "cancel"}))
-
-	return renderModal("Hidden Network · 1/2", body.String(), modalW, colorBorderFocus)
+	body.WriteString(inp.View())
+	return m.modal("Hidden Network · 1/2", body.String(), modalW, colorBorderFocus,
+		[2]string{"enter", "continue"}, [2]string{"esc", "cancel"})
 }
 
 func (m Model) confirmModalView() string {
@@ -272,8 +309,6 @@ func (m Model) confirmModalView() string {
 		wrappedNote := lipgloss.NewStyle().Width(modalW - 6).Foreground(colorMuted).Render(note)
 		body.WriteString("\n" + wrappedNote + "\n")
 	}
-	body.WriteString("\n" + renderSubtleRule(modalW-6) + "\n")
-	body.WriteString(keyHintLine([2]string{"y", "confirm"}, [2]string{"n / esc", "cancel"}))
-
-	return renderModal(title, body.String(), modalW, borderColor)
+	return m.modal(title, body.String(), modalW, borderColor,
+		[2]string{"y", "confirm"}, [2]string{"n / esc", "cancel"})
 }

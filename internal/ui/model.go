@@ -102,6 +102,7 @@ type Model struct {
 	info          string
 	warnMsg       string
 	errMsg        string
+	modalScroll   int
 	filtering     bool
 	connectSSID   string
 	editConn      nm.SavedConnection
@@ -302,6 +303,15 @@ func (m *Model) Shutdown() {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	after := next.(Model)
+	if after.mode != m.mode {
+		after.modalScroll = 0 // every dialog opens at the top
+	}
+	return after, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -520,6 +530,13 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
+		}
+	case modeHelp, modeDetails:
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			m.scrollModal(-1)
+		case tea.MouseButtonWheelDown:
+			m.scrollModal(1)
 		}
 	}
 	return m, nil

@@ -179,24 +179,21 @@ func (m Model) speedView() string {
 	body.WriteString(dimStyle.Render(truncateCell(meta, contentW)) + "\n")
 	body.WriteString(renderSubtleRule(contentW) + "\n\n")
 
+	cancel := [2]string{"esc", "cancel"}
+
 	if m.speedResult != nil {
 		body.WriteString(m.renderSpeedResult(m.speedResult, contentW))
-		body.WriteString("\n\n" + renderSubtleRule(contentW) + "\n")
-		body.WriteString(keyHintLine([2]string{"r", "re-run"}, [2]string{"S", "quick"}, [2]string{"esc", "close"}))
-		return renderModal("Speed Test", body.String(), modalW, colorSuccess)
+		return m.modal("Speed Test", body.String(), modalW, colorSuccess,
+			[2]string{"r", "re-run"}, [2]string{"S", "quick"}, [2]string{"esc", "close"})
 	}
 
 	if !m.speedActive {
 		if m.errMsg != "" {
-			body.WriteString(errStyle.Render("✗ Speed test failed — see error below") + "\n\n")
-			body.WriteString(renderSubtleRule(contentW) + "\n")
-			body.WriteString(keyHintLine([2]string{"r", "retry"}, [2]string{"esc", "close"}))
-			return renderModal("Speed Test", body.String(), modalW, colorDanger)
+			body.WriteString(errStyle.Render("✗ Speed test failed — see error below"))
+			return m.modal("Speed Test", body.String(), modalW, colorDanger, [2]string{"r", "retry"}, [2]string{"esc", "close"})
 		}
-		body.WriteString(dimStyle.Render("Preparing test…") + "\n\n")
-		body.WriteString(renderSubtleRule(contentW) + "\n")
-		body.WriteString(keyHintLine([2]string{"esc", "cancel"}))
-		return renderModal("Speed Test", body.String(), modalW, colorBorderFocus)
+		body.WriteString(dimStyle.Render("Preparing test…"))
+		return m.modal("Speed Test", body.String(), modalW, colorBorderFocus, cancel)
 	}
 
 	phase := m.speedProg.Phase
@@ -206,18 +203,12 @@ func (m Model) speedView() string {
 		body.WriteString(m.spinner.View() + " " + accentBold.Render(padCell("ping", 9, false)) + " " + subtleStyle.Render("measuring latency…") + "\n")
 		body.WriteString(dimStyle.Render("○ download  pending") + "\n")
 		body.WriteString(dimStyle.Render("○ upload    pending") + "\n\n")
-		body.WriteString(dimStyle.Render(fmt.Sprintf("Estimated duration ~%.0fs", est)) + "\n\n")
-		body.WriteString(renderSubtleRule(contentW) + "\n")
-		body.WriteString(keyHintLine([2]string{"esc", "cancel"}))
-		return renderModal("Speed Test", body.String(), modalW, colorBorderFocus)
+		body.WriteString(dimStyle.Render(fmt.Sprintf("Estimated duration ~%.0fs", est)))
 
 	case speedtest.PhaseDownload:
 		body.WriteString(okStyle.Render("✓ ") + subtleStyle.Render(padCell("ping", 9, false)) + " " + dimStyle.Render("complete") + "\n")
 		body.WriteString(m.renderActivePhase("download", cfg.DownloadFor, colorAccent, m.speedDownSamples, contentW))
-		body.WriteString("\n" + dimStyle.Render("○ upload    pending") + "\n\n")
-		body.WriteString(renderSubtleRule(contentW) + "\n")
-		body.WriteString(keyHintLine([2]string{"esc", "cancel"}))
-		return renderModal("Speed Test", body.String(), modalW, colorBorderFocus)
+		body.WriteString("\n" + dimStyle.Render("○ upload    pending"))
 
 	default: // PhaseUpload or fallback
 		body.WriteString(okStyle.Render("✓ ") + subtleStyle.Render(padCell("ping", 9, false)) + " " + dimStyle.Render("complete") + "\n")
@@ -233,10 +224,8 @@ func (m Model) speedView() string {
 			expected = cfg.DownloadFor
 		}
 		body.WriteString(m.renderActivePhase(label, expected, colorPurple, m.speedUpSamples, contentW))
-		body.WriteString("\n\n" + renderSubtleRule(contentW) + "\n")
-		body.WriteString(keyHintLine([2]string{"esc", "cancel"}))
-		return renderModal("Speed Test", body.String(), modalW, colorBorderFocus)
 	}
+	return m.modal("Speed Test", body.String(), modalW, colorBorderFocus, cancel)
 }
 
 func (m Model) renderActivePhase(label string, expected time.Duration, barColor lipgloss.TerminalColor, samples []float64, contentW int) string {
@@ -373,26 +362,4 @@ func (m Model) speedBarWidth() int {
 		return 50
 	}
 	return w
-}
-
-func progressBar(pct float64, width int) string {
-	if width <= 0 {
-		width = 20
-	}
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 1 {
-		pct = 1
-	}
-	filled := int(pct*float64(width) + 0.5)
-	var b strings.Builder
-	for i := 0; i < width; i++ {
-		if i < filled {
-			b.WriteString("█")
-		} else {
-			b.WriteString("░")
-		}
-	}
-	return b.String()
 }

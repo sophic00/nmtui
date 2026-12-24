@@ -351,8 +351,8 @@ func buildBorderTop(title, meta string, innerW int, bStyle lipgloss.Style) strin
 }
 
 // renderModal renders a compact auto-height modal card with an embedded title
-// and clean interior padding, clamped to maxWidth.
-func renderModal(title, body string, maxWidth int, borderColor lipgloss.TerminalColor) string {
+// and clamped to maxWidth. padded adds a blank line above and below the body.
+func renderModal(title, body string, maxWidth int, borderColor lipgloss.TerminalColor, padded bool) string {
 	if maxWidth <= 0 {
 		maxWidth = 64
 	}
@@ -385,16 +385,15 @@ func renderModal(title, body string, maxWidth int, borderColor lipgloss.Terminal
 		panelW = maxWidth
 	}
 
-	// Add 1 blank top & bottom padding row and 2-space side padding.
-	var padded []string
-	padded = append(padded, "")
-	for _, l := range rawLines {
-		padded = append(padded, "  "+l)
+	if padded {
+		rawLines = append(append([]string{""}, rawLines...), "")
 	}
-	padded = append(padded, "")
+	for i, l := range rawLines {
+		rawLines[i] = "  " + l
+	}
 
 	styledTitle := boldStyle.Render(title)
-	return renderPanel(styledTitle, "", strings.Join(padded, "\n"), panelW, len(padded)+2, borderColor)
+	return renderPanel(styledTitle, "", strings.Join(rawLines, "\n"), panelW, len(rawLines)+2, borderColor)
 }
 
 // smoothProgressBar renders a fractional 8-step Unicode progress bar with accent styling.

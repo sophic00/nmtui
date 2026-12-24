@@ -276,6 +276,11 @@ func renderKV(label, value string, labelW, maxW int) string {
 }
 
 func (m Model) detailsView() string {
+	return m.modal("Network Details", m.detailsContent(), m.modalMaxWidth(60), colorBorderFocus,
+		[2]string{"esc", "close"}, [2]string{"q", "quit"})
+}
+
+func (m Model) detailsContent() string {
 	ap := m.detailAP
 	name := nm.SanitizeSSID(ap.SSID)
 	hidden := name == ""
@@ -356,14 +361,15 @@ func (m Model) detailsView() string {
 			body.WriteString(textStyle.Render(truncateCell(line, contentW)) + "\n")
 		}
 	}
-
-	body.WriteString("\n" + renderSubtleRule(contentW) + "\n")
-	body.WriteString(keyHintLine([2]string{"esc / i", "close"}, [2]string{"q", "quit"}))
-
-	return renderModal("Network Details", body.String(), modalW, colorBorderFocus)
+	return strings.Trim(body.String(), "\n")
 }
 
 func (m Model) helpModalView() string {
+	return m.modal("Keyboard Shortcuts", m.helpContent(), m.modalMaxWidth(76), colorBorderFocus,
+		[2]string{"esc", "close"}, [2]string{"q", "quit"})
+}
+
+func (m Model) helpContent() string {
 	modalW := m.modalMaxWidth(76)
 	contentW := modalW - 6
 
@@ -447,8 +453,5 @@ func (m Model) helpModalView() string {
 		}
 	}
 
-	body.WriteString("\n\n" + renderSubtleRule(contentW) + "\n")
-	body.WriteString(keyHintLine([2]string{"esc / ?", "close"}, [2]string{"q", "quit"}))
-
-	return renderModal("Keyboard Shortcuts", body.String(), modalW, colorBorderFocus)
+	return body.String()
 }

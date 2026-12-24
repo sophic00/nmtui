@@ -202,6 +202,15 @@ func (m Model) statusMessage() (string, int) {
 		raw = lipgloss.NewStyle().Width(m.width).Render(raw)
 	}
 	rawLines := strings.Split(raw, "\n")
+	// Never let a long message push the rest of the UI off a short terminal.
+	maxLines := 6
+	if m.height > 0 && m.height < 20 {
+		maxLines = 3
+	}
+	if len(rawLines) > maxLines {
+		rawLines = rawLines[:maxLines]
+		rawLines[maxLines-1] = truncateCell(strings.TrimRight(rawLines[maxLines-1], " ")+strings.Repeat(" ", m.width), m.width)
+	}
 	for i, l := range rawLines {
 		if i == 0 && strings.HasPrefix(l, prefix) {
 			rawLines[i] = prefixStyle.Render(prefix) + msgStyle.Render(strings.TrimPrefix(l, prefix))
@@ -285,6 +294,56 @@ func (m Model) View() string {
 	sections = append(sections, strings.Join(m.helpLines(), "\n"))
 
 	return strings.Join(sections, "\n")
+}
+
+// modalChrome counts the lines around a compact modal's content: two borders, a
+// rule and the key hints. Tall terminals get three more lines of padding.
+const modalChrome = 4
+
+// modalLines returns how many content lines a compact modal can show, or 0 when
+// the terminal height is unknown.
+func (m Model) modalLines() int {
+	if m.height <= 0 {
+		return 0
+	}
+	_, msgLines := m.statusMessage()
+	return max(1, m.height-2-msgLines-modalChrome) // the header takes 2 lines
+}
+
+// modal renders a dialog that always fits the terminal height. When space is
+// tight it first gives up blank lines and padding, then shows a scrollable
+// window of the content. The key hints stay visible throughout.
+func (m Model) modal(title, content string, width int, border lipgloss.TerminalColor, hints ...[2]string) string {
+	ruleW := width - 6
+	content = strings.Trim(content, "\n")
+	lines := strings.Split(content, "\n")
+	avail := m.modalLines()
+	if avail == 0 || len(lines)+3 <= avail {
+		body := content + "\n\n" + renderSubtleRule(ruleW) + "\n" + keyHintLine(hints...)
+		return renderModal(title, body, width, border, true)
+	}
+
+	if len(lines) > avail {
+		dense := make([]string, 0, len(lines))
+		for _, l := range lines {
+			if strings.TrimSpace(l) != "" {
+				dense = append(dense, l)
+			}
+		}
+		if len(dense) <= avail {
+			lines = dense
+		} else {
+			start := min(m.modalScroll, len(lines)-avail)
+			scroll := [2]string{"↑/↓", fmt.Sprintf("%d%%", start*100/(len(lines)-avail))}
+			if ruleW >= 42 {
+				scroll[1] = "scroll " + scroll[1]
+			}
+			hints = append([][2]string{hints[0], scroll}, hints[1:]...)
+			lines = lines[start : start+avail]
+		}
+	}
+	body := strings.Join(lines, "\n") + "\n" + renderSubtleRule(ruleW) + "\n" + keyHintLine(hints...)
+	return renderModal(title, body, width, border, false)
 }
 
 func (m Model) isModalMode() bool {

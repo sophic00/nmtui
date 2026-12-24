@@ -120,6 +120,24 @@ func TestOpenTwinIsNotTheSavedNetwork(t *testing.T) {
 	}
 }
 
+func TestHelpScrollsOnShortTerminals(t *testing.T) {
+	m, _ := connectedModel(t)
+	m.width, m.height = 60, 24
+	m.layout()
+	m, _ = typeKeys(m, "?")
+	if v := m.View(); !strings.Contains(v, "NAVIGATION") || !strings.Contains(v, "quit") || strings.Contains(v, "reload saved list") {
+		t.Fatalf("help should start at the top with its key hints visible:\n%s", v)
+	}
+	m, _ = typeKeys(m, "G")
+	if v := m.View(); !strings.Contains(v, "reload saved list") {
+		t.Errorf("G should reach the last entry:\n%s", v)
+	}
+	end := m.modalScroll
+	if m, _ = typeKeys(m, "j"); m.modalScroll != end {
+		t.Error("scrolling must stop at the end")
+	}
+}
+
 func TestSignalGradesAgree(t *testing.T) {
 	for sig := 0; sig <= 100; sig++ {
 		filled := len([]rune(strings.TrimSpace(signalBars(sig))))

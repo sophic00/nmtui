@@ -380,22 +380,6 @@ func TestSpeedProgressAndDoneMsgs(t *testing.T) {
 	}
 }
 
-func TestProgressBar(t *testing.T) {
-	if got := progressBar(0, 4); got != "░░░░" {
-		t.Errorf("progressBar(0) = %q", got)
-	}
-	if got := progressBar(1, 4); got != "████" {
-		t.Errorf("progressBar(1) = %q", got)
-	}
-	if got := progressBar(0.5, 4); got != "██░░" {
-		t.Errorf("progressBar(0.5) = %q", got)
-	}
-	// Clamp out-of-range inputs
-	if got := progressBar(2, 2); got != "██" {
-		t.Errorf("progressBar(2) clamp = %q", got)
-	}
-}
-
 func TestSpeedViewRunning(t *testing.T) {
 	m := NewModel()
 	m.mode = modeSpeedtest
@@ -1342,7 +1326,7 @@ func TestAllModesFitTerminalWidth(t *testing.T) {
 		return m
 	}
 
-	sizes := [][2]int{{40, 18}, {54, 20}, {80, 24}, {104, 28}, {140, 36}}
+	sizes := [][2]int{{40, 15}, {60, 16}, {80, 20}, {60, 24}, {40, 18}, {54, 20}, {80, 24}, {104, 28}, {140, 36}}
 	for _, sz := range sizes {
 		w, h := sz[0], sz[1]
 		cases := []struct {
@@ -1386,11 +1370,8 @@ func TestAllModesFitTerminalWidth(t *testing.T) {
 					t.Errorf("%s at %dx%d: line %d width %d > %d: %q", tc.name, w, h, i, lw, w, line)
 				}
 			}
-			// List and saved views must fit exact height cleanly.
-			if m.mode == modeList || m.mode == modeSaved {
-				if len(lines) > h {
-					t.Errorf("%s at %dx%d: height %d > %d", tc.name, w, h, len(lines), h)
-				}
+			if len(lines) > h {
+				t.Errorf("%s at %dx%d: height %d > %d", tc.name, w, h, len(lines), h)
 			}
 		}
 	}
