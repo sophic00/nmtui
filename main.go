@@ -133,10 +133,10 @@ func runTUI(args []string, stdout, stderr io.Writer) int {
 
 	pollEvery := cfg.PollEvery
 	if env := os.Getenv("NMT_POLL_INTERVAL"); env != "" {
-		if d, err := time.ParseDuration(env); err == nil && d > 0 {
+		if d, err := config.ParsePollInterval(env); err == nil {
 			pollEvery = d
 		} else {
-			warnings = append(warnings, "invalid NMT_POLL_INTERVAL "+env)
+			warnings = append(warnings, "NMT_POLL_INTERVAL: "+err.Error())
 		}
 	}
 
@@ -171,6 +171,16 @@ func loadConfig() (config.Config, []string) {
 		warnings = append(warnings, fmt.Sprintf("config: %v", err))
 	}
 	return cfg, warnings
+}
+
+// loadHeadlessConfig loads the config for a subcommand, printing any warnings
+// to stderr so they never mix with the command's output.
+func loadHeadlessConfig(stderr io.Writer) config.Config {
+	cfg, warnings := loadConfig()
+	for _, w := range warnings {
+		fmt.Fprintln(stderr, "warning:", w)
+	}
+	return cfg
 }
 
 func resolveInterface(cfg config.Config) string {
@@ -222,8 +232,7 @@ type statusOutput struct {
 }
 
 func runStatus(args []string, client *nm.Client, stdout, stderr io.Writer) int {
-	cfg, _ := loadConfig()
-	iface := resolveInterface(cfg)
+	iface := resolveInterface(loadHeadlessConfig(stderr))
 
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -288,8 +297,7 @@ type accessPointOutput struct {
 }
 
 func runList(args []string, client *nm.Client, stdout, stderr io.Writer) int {
-	cfg, _ := loadConfig()
-	iface := resolveInterface(cfg)
+	iface := resolveInterface(loadHeadlessConfig(stderr))
 
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -354,7 +362,7 @@ type speedtestOutput struct {
 }
 
 func runSpeedtest(args []string, stdout, stderr io.Writer) int {
-	fileCfg, _ := loadConfig()
+	fileCfg := loadHeadlessConfig(stderr)
 
 	fs := flag.NewFlagSet("speedtest", flag.ContinueOnError)
 	fs.SetOutput(stderr)

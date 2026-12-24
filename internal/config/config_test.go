@@ -103,3 +103,23 @@ func TestDefaultPath(t *testing.T) {
 		t.Errorf("DefaultPath = %q, want /tmp/xdg-test/nmt/config", got)
 	}
 }
+
+func TestLoadUnquotesValues(t *testing.T) {
+	cfg, warnings, err := Load(writeConfig(t, "interface = \"wlan0\" # main\nsort = 'name'\n"))
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("Load: err=%v warnings=%v", err, warnings)
+	}
+	if cfg.Interface != "wlan0" || cfg.Sort != "name" {
+		t.Errorf("quotes not removed: %+v", cfg)
+	}
+}
+
+func TestPollIntervalHasMinimum(t *testing.T) {
+	cfg, warnings, _ := Load(writeConfig(t, "poll_interval = 1ms\n"))
+	if cfg.PollEvery != 0 || len(warnings) != 1 {
+		t.Errorf("1ms should be refused with a warning: %v %v", cfg.PollEvery, warnings)
+	}
+	if d, err := ParsePollInterval("1s"); err != nil || d != time.Second {
+		t.Errorf("ParsePollInterval(1s) = %v, %v", d, err)
+	}
+}

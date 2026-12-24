@@ -47,6 +47,30 @@ func ValidateServerURL(raw string) (string, error) {
 	return strings.TrimRight(raw, "/"), nil
 }
 
+// minPollEvery is the shortest accepted poll interval. Every poll starts a few
+// nmcli processes, so anything faster only burns CPU.
+const minPollEvery = time.Second
+
+// ParsePollInterval parses and range-checks a poll interval.
+func ParsePollInterval(raw string) (time.Duration, error) {
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid poll_interval %q", raw)
+	}
+	if d < minPollEvery {
+		return 0, fmt.Errorf("poll_interval %q is too short (minimum %s)", raw, minPollEvery)
+	}
+	return d, nil
+}
+
+// unquote removes one pair of matching surrounding quotes.
+func unquote(s string) string {
+	if n := len(s); n >= 2 && (s[0] == '"' || s[0] == '\'') && s[n-1] == s[0] {
+		return s[1 : n-1]
+	}
+	return s
+}
+
 // IsValidSort reports whether s is a supported sort mode name.
 func IsValidSort(s string) bool {
 	switch s {
@@ -110,7 +134,7 @@ func Load(path string) (Config, []string, error) {
 			continue
 		}
 		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
+		value = unquote(strings.TrimSpace(value))
 		if value == "" {
 			warnings = append(warnings, fmt.Sprintf("%s:%d: %s has no value", path, lineNo, key))
 			continue
@@ -119,9 +143,9 @@ func Load(path string) (Config, []string, error) {
 		case "interface":
 			cfg.Interface = value
 		case "poll_interval":
-			d, err := time.ParseDuration(value)
-			if err != nil || d <= 0 {
-				warnings = append(warnings, fmt.Sprintf("%s:%d: invalid poll_interval %q", path, lineNo, value))
+			d, err := ParsePollInterval(value)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("%s:%d: %v", path, lineNo, err))
 				continue
 			}
 			cfg.PollEvery = d
