@@ -90,25 +90,7 @@ func (m *Model) syncSortColumn() {
 
 func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.filtering {
-		switch msg.String() {
-		case "esc":
-			m.filtering = false
-			m.filter.Blur()
-			m.filter.SetValue("")
-			m.applyFilter()
-			m.layout()
-			return m, nil
-		case "enter":
-			m.filtering = false
-			m.filter.Blur()
-			m.layout()
-			return m, nil
-		}
-		var cmd tea.Cmd
-		m.filter, cmd = m.filter.Update(msg)
-		m.applyFilter()
-		m.layout()
-		return m, cmd
+		return m.updateFilter(msg)
 	}
 
 	// While a mutating action is in flight, esc cancels it instead of
@@ -123,10 +105,7 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch {
 	case msg.String() == "esc":
-		if m.filter.Value() != "" {
-			m.filter.SetValue("")
-			m.applyFilter()
-			m.layout()
+		if m.clearFilter() {
 			return m, nil
 		}
 		m.clearStatus()
@@ -142,9 +121,7 @@ func (m Model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, keys.Filter):
-		m.filtering = true
-		m.layout()
-		return m, m.filter.Focus()
+		return m, m.startFiltering()
 	}
 
 	if m.busy != "" {

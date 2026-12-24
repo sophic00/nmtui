@@ -73,8 +73,11 @@ type Model struct {
 	aps     []nm.AccessPoint
 	visible []nm.AccessPoint
 	saved   []nm.SavedConnection
-	status  nm.Status
-	wifi    nm.WifiState
+	// savedVisible is saved after the Saved tab's filter; the table and its
+	// cursor index into it.
+	savedVisible []nm.SavedConnection
+	status       nm.Status
+	wifi         nm.WifiState
 
 	client       *nm.Client
 	baseCtx      context.Context
@@ -95,6 +98,7 @@ type Model struct {
 	pwdInput    textinput.Model
 	hiddenInput textinput.Model
 	filter      textinput.Model
+	savedFilter textinput.Model
 
 	mode          mode
 	confirm       confirmKind
@@ -208,13 +212,16 @@ func NewModelWithOptions(opts Options) Model {
 	hidden.Cursor.Style = accentStyle
 	hidden.Width = 36
 
-	f := textinput.New()
-	f.Placeholder = "filter networks by SSID…"
-	f.Prompt = "/ "
-	f.PromptStyle = accentBold
-	f.TextStyle = textStyle
-	f.PlaceholderStyle = dimStyle
-	f.Cursor.Style = accentStyle
+	newFilter := func(placeholder string) textinput.Model {
+		f := textinput.New()
+		f.Placeholder = placeholder
+		f.Prompt = "/ "
+		f.PromptStyle = accentBold
+		f.TextStyle = textStyle
+		f.PlaceholderStyle = dimStyle
+		f.Cursor.Style = accentStyle
+		return f
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -228,7 +235,8 @@ func NewModelWithOptions(opts Options) Model {
 		spinner:       sp,
 		pwdInput:      pwd,
 		hiddenInput:   hidden,
-		filter:        f,
+		filter:        newFilter("filter networks by SSID…"),
+		savedFilter:   newFilter("filter profiles by name or SSID…"),
 		busy:          "scanning",
 		sort:          parseSortMode(opts.Sort),
 		pollEvery:     opts.PollEvery,
@@ -398,8 +406,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setErr(msg.err)
 		} else {
 			m.saved = msg.conns
-			m.rebuildSavedTable()
 			m.applyFilter()
+			m.layout()
 		}
 		return m, nil
 
@@ -540,7 +548,7 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if m.listPanelRightX == 0 || msg.X < m.listPanelRightX {
 				if row := msg.Y - m.listDataTopY; row >= 0 && row < m.savedTable.dataHeight() {
 					idx := m.savedTable.Offset() + row
-					if idx >= 0 && idx < len(m.saved) {
+					if idx >= 0 && idx < len(m.savedVisible) {
 						m.savedTable.SetCursor(idx)
 					}
 				}
@@ -567,6 +575,7 @@ func (m *Model) handleTabClick(x, y int) bool {
 	}
 	if x >= 0 && x < m.nearbyTabEndX {
 		if m.mode != modeList {
+			m.stopFiltering()
 			m.mode = modeList
 			m.layout()
 		}
@@ -574,6 +583,7 @@ func (m *Model) handleTabClick(x, y int) bool {
 	}
 	if x >= m.savedTabStartX && x < m.savedTabEndX {
 		if m.mode != modeSaved {
+			m.stopFiltering()
 			m.mode = modeSaved
 			m.rebuildSavedTable()
 			m.layout()

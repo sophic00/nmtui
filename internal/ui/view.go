@@ -112,7 +112,7 @@ func (m *Model) layout() {
 	// Fixed vertical chrome for list/saved views:
 	//   header (2) + tabBar (1) + panel borders (2) + footer rule (1) + helpLines
 	reserved := 6 + len(m.helpLines())
-	if m.filtering && m.mode == modeList {
+	if m.filterBarVisible() {
 		reserved++
 	}
 	_, statusLines := m.statusMessage()
@@ -132,7 +132,7 @@ func (m *Model) layout() {
 
 	// Record mouse hit-testing coordinates.
 	m.tabBarY = 2
-	if m.filtering && m.mode == modeList {
+	if m.filterBarVisible() {
 		m.listDataTopY = 7 // header(2) + tab(1) + filter(1) + panelTop(1) + colHeader(1) + colRule(1)
 	} else {
 		m.listDataTopY = 6 // header(2) + tab(1) + panelTop(1) + colHeader(1) + colRule(1)
@@ -144,6 +144,7 @@ func (m *Model) layout() {
 		filterW = 12
 	}
 	m.filter.Width = filterW
+	m.savedFilter.Width = filterW
 }
 
 func (m *Model) syncTabBounds() {
@@ -168,6 +169,9 @@ func (m Model) nearbyTabText() string {
 
 func (m Model) savedTabText() string {
 	if len(m.saved) > 0 {
+		if len(m.savedVisible) != len(m.saved) {
+			return fmt.Sprintf("Saved %d/%d", len(m.savedVisible), len(m.saved))
+		}
 		return fmt.Sprintf("Saved (%d)", len(m.saved))
 	}
 	return "Saved"
@@ -273,8 +277,8 @@ func (m Model) View() string {
 	// Tab bar + live filter/sort chips.
 	sections = append(sections, m.tabBarView(width))
 
-	// Optional inline filter bar directly above the Nearby list.
-	if m.filtering && m.mode == modeList {
+	// Optional inline filter bar directly above the list.
+	if m.filterBarVisible() {
 		sections = append(sections, m.filterBarView(width))
 	}
 
@@ -462,6 +466,9 @@ func (m Model) tabBarView(width int) string {
 		}
 		rightParts = append(rightParts, chipStyle.Render("sort: "+m.sort.String()))
 	} else if m.mode == modeSaved {
+		if q := m.savedFilter.Value(); !m.filtering && q != "" {
+			rightParts = append(rightParts, chipAccentStyle.Render("/"+truncateCell(nm.SanitizeSSID(q), 16)+" ×"))
+		}
 		rightParts = append(rightParts, chipStyle.Render("tab: nearby"))
 	}
 
@@ -487,10 +494,13 @@ func (m Model) tabBarView(width int) string {
 
 func (m Model) filterBarView(width int) string {
 	matchTxt := fmt.Sprintf("%d/%d", len(m.visible), len(m.aps))
+	if m.mode == modeSaved {
+		matchTxt = fmt.Sprintf("%d/%d", len(m.savedVisible), len(m.saved))
+	}
 	hint := dimStyle.Render(matchTxt + "  ·  enter keep · esc clear")
 	hintW := lipgloss.Width(hint)
 
-	inp := m.filter
+	inp := *m.activeFilter()
 	// Reserve space for "▌ " (2) + prompt "/ " (2) + cursor (1) + gap (2) + hintW.
 	avail := width - hintW - 8
 	if avail < 10 {
@@ -592,8 +602,8 @@ func (m Model) savedPanelView(width, height int) string {
 
 	title := accentBold.Render("Saved Profiles")
 	meta := ""
-	if len(m.saved) > 0 {
-		meta = dimStyle.Render(fmt.Sprintf("%d / %d", m.savedTable.Cursor()+1, len(m.saved)))
+	if len(m.savedVisible) > 0 {
+		meta = dimStyle.Render(fmt.Sprintf("%d / %d", m.savedTable.Cursor()+1, len(m.savedVisible)))
 	}
 
 	var body string
@@ -601,6 +611,11 @@ func (m Model) savedPanelView(width, height int) string {
 		body = m.centeredEmpty(innerW, innerH,
 			subtleStyle.Render("No saved Wi-Fi profiles"),
 			keyHintLine([2]string{"r", "reload"}, [2]string{"esc", "back to nearby"}),
+		)
+	} else if len(m.savedVisible) == 0 {
+		body = m.centeredEmpty(innerW, innerH,
+			subtleStyle.Render(fmt.Sprintf("No profiles match %q", truncateCell(m.savedFilter.Value(), innerW-22))),
+			keyHintLine([2]string{"esc", "clear filter"}),
 		)
 	} else {
 		tbl := m.savedTable

@@ -96,6 +96,16 @@ func action(t *testing.T, cmd tea.Cmd) actionMsg {
 	return actionMsg{}
 }
 
+func TestSavedCursorFollowsProfileAcrossReload(t *testing.T) {
+	m, _ := connectedModel(t)
+	m, _ = typeKeys(m, "F")
+	m.savedTable.SetCursor(1)
+	m, _ = send(m, savedMsg{conns: []nm.SavedConnection{m.saved[1], m.saved[2], m.saved[0]}, seq: nextRequestSeq()})
+	if got := m.selectedSaved(); got == nil || got.UUID != "u2" {
+		t.Errorf("selection moved to %+v, want the same profile u2", got)
+	}
+}
+
 func TestOnlyActiveUUIDIsConnected(t *testing.T) {
 	m, _ := connectedModel(t)
 	twin := profile("Home", "u9", "wpa-psk")
@@ -166,6 +176,23 @@ func TestRejectedPasswordReopensPrompt(t *testing.T) {
 	m, _ = send(m, actionMsg{err: errors.New("Error: Timeout expired"), retry: &pwdRetry{ssid: "New"}})
 	if m.mode == modePassword || m.errMsg == "" {
 		t.Errorf("a timeout must not ask for a password (mode=%v err=%q)", m.mode, m.errMsg)
+	}
+}
+
+func TestSavedFilter(t *testing.T) {
+	m, _ := connectedModel(t)
+	m, _ = typeKeys(m, "F", "/", "c", "a", "f", "enter")
+	if len(m.savedVisible) != 1 || m.selectedSaved().Name != "Cafe" {
+		t.Fatalf("filter 'caf' left %+v", m.savedVisible)
+	}
+	if len(m.visible) != 3 {
+		t.Error("the Saved filter must not affect the Nearby list")
+	}
+	if m, _ = typeKeys(m, "esc"); m.mode != modeSaved || len(m.savedVisible) != 3 {
+		t.Errorf("first esc should clear the filter: mode=%v visible=%d", m.mode, len(m.savedVisible))
+	}
+	if m, _ = typeKeys(m, "esc"); m.mode != modeList {
+		t.Error("second esc should go back")
 	}
 }
 

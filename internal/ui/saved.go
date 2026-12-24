@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -52,6 +54,10 @@ func defaultSavedColumns(innerWidth int) []tableColumn {
 }
 
 func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.filtering {
+		return m.updateFilter(msg)
+	}
+
 	// While a mutating action is in flight, esc cancels it and other actions
 	// are blocked; navigation still works.
 	if m.busy != "" && m.busy != "scanning" {
@@ -71,6 +77,12 @@ func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch {
+	case key.Matches(msg, keys.Filter):
+		return m, m.startFiltering()
+
+	case msg.String() == "esc" && m.clearFilter():
+		return m, nil
+
 	case key.Matches(msg, keys.Back, keys.SwitchTab):
 		m.mode = modeList
 		m.layout()
@@ -149,8 +161,8 @@ func (m Model) updateSaved(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) selectedSaved() *nm.SavedConnection {
 	i := m.savedTable.Cursor()
-	if i >= 0 && i < len(m.saved) {
-		return &m.saved[i]
+	if i >= 0 && i < len(m.savedVisible) {
+		return &m.savedVisible[i]
 	}
 	return nil
 }
@@ -173,9 +185,29 @@ func (m Model) isSavedActive(c nm.SavedConnection) bool {
 }
 
 func (m *Model) rebuildSavedTable() {
-	numCols := len(m.savedTable.Columns())
-	rows := make([]tableRow, 0, len(m.saved))
+	// Reloads can reorder profiles, so the cursor follows the selected profile
+	// rather than its row number.
+	var selected string
+	if conn := m.selectedSaved(); conn != nil {
+		selected = conn.UUID
+	}
+	q := strings.ToLower(strings.TrimSpace(m.savedFilter.Value()))
+	visible := make([]nm.SavedConnection, 0, len(m.saved))
+	cursor := -1
 	for _, c := range m.saved {
+		if q != "" && !strings.Contains(strings.ToLower(c.Name), q) && !strings.Contains(strings.ToLower(c.SSID), q) {
+			continue
+		}
+		if selected != "" && c.UUID == selected {
+			cursor = len(visible)
+		}
+		visible = append(visible, c)
+	}
+	m.savedVisible = visible
+
+	numCols := len(m.savedTable.Columns())
+	rows := make([]tableRow, 0, len(visible))
+	for _, c := range visible {
 		name := nm.SanitizeSSID(c.Name)
 		ssid := nm.SanitizeSSID(c.SSID)
 		ssidStyle := subtleStyle
@@ -250,7 +282,7 @@ func (m *Model) rebuildSavedTable() {
 		rows = append(rows, tableRow{Cells: cells})
 	}
 	m.savedTable.SetRows(rows)
-	if cur := m.savedTable.Cursor(); cur >= len(rows) && len(rows) > 0 {
-		m.savedTable.SetCursor(len(rows) - 1)
+	if cursor >= 0 {
+		m.savedTable.SetCursor(cursor)
 	}
 }
